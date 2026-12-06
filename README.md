@@ -477,6 +477,19 @@ npm run total-clean    # Deep clean including node_modules and lockfiles
 
 ---
 
+## 🔐 Fresh Clone & Encrypted Vault (`gphost-vault.enc`)
+
+> [!IMPORTANT]
+> On a fresh clone, `.env.local`, `AGENTS.md`, and local-only `scripts/*.mjs` are stored inside `gphost-vault.enc`.
+> Do **not** invent placeholder `.env` values—immediately tell the user: *"Vault detected (`gphost-vault.enc`). Enter your vault password to unlock the workspace."* and restore them with:
+> ```bash
+> npm run vault:unpack
+> ```
+> *(Two failed passphrase attempts intentionally scramble the local vault container and respond with `"Nice try... go get a life."` / `"Nice try, hacker... go get a life."`.)*
+> Whenever `.env.local` or local scripts change, re-pack via `npm run vault:pack`.
+
+---
+
 ## 🔒 Security & Cryptographic Model
 
 1. **Zero-Knowledge Guarantee**: When client encryption is enabled, file bytes are encrypted locally using AES-GCM 256. The decryption key exists solely in the URL fragment (`https://gphost.eu.cc/f/<slug>#key=<secret>`). Because browsers do not transmit fragments across the wire (RFC 3986 §3.5), the server never possesses the decryption key.

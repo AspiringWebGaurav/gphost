@@ -6,6 +6,7 @@
 # --- Environment Variables & Secrets ---
 .env
 .env*.local
+.vault_attempts
 .env.local
 .env.development.local
 .env.test.local
