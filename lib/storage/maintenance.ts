@@ -25,7 +25,7 @@ export interface ClassifiedR2Object {
 }
 
 /**
- * Classifies an R2 key into protected (`base/`, `base-android/`),
+ * Classifies an R2 key into protected (`base/`, `base-android/`, `skills-backup/`),
  * outdated binary (`*.dynamic.ota/old/`, `*.dynamic.ota/new/`, or `old/` release binary),
  * or regular hosted file. Note: live releases in `*.dynamic.ota/new/` are upgraded to
  * `protected` in `listClassifiedR2Objects()` via `app_releases` / `share_links` metadata.
@@ -60,7 +60,11 @@ export function classifyR2Key(
   const isCompanionExtension =
     /\.dynamic\.ota\//i.test(lowerKey) && lowerKey.includes("extension");
 
-  if (isBase || isCompanionExtension) {
+  const isSkillsBackup =
+    /(^|\/)skills-backup\//i.test(lowerKey) ||
+    /(^|\/)skills-backup(\/|$)/i.test(lowerFolder);
+
+  if (isBase || isCompanionExtension || isSkillsBackup) {
     return {
       category: "protected",
       isProtected: true,
