@@ -88,6 +88,10 @@ import { FileShareLinksModal } from "@/components/dashboard/file-share-links-mod
 import { authFetch } from "@/lib/auth/client-fetch";
 import { getFriendlyFileType } from "@/lib/storage/file-type";
 import { getShareDomainConfig } from "@/lib/share/constants";
+import GlassFolder, { type ArtPreset, type FolderFile, hashString } from "@/components/ui/glass-folder-cards";
+import { useTheme } from "@/components/theme-provider";
+
+const FOLDER_ART_PRESETS: ArtPreset[] = ["aurora", "ember", "dusk", "glacier", "verdant"];
 import { useSlugValidation } from "@/lib/hooks/use-slug-validation";
 import { createClient } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
@@ -401,6 +405,7 @@ export function FileManager({
   currentUserId,
 }: FileManagerProps) {
   const router = useRouter();
+  const { resolvedTheme } = useTheme();
   const deletedFolderPathsRef = useRef<Set<string>>(new Set());
   const [deletedFolderPaths, setDeletedFolderPaths] = useState<Set<string>>(() => new Set());
   const initialCustomFoldersRef = useRef(initialCustomFolders);
@@ -3183,162 +3188,178 @@ export function FileManager({
           </div>
 
           {viewMode === "grid" ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-3 sm:gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 justify-items-center pt-1 pb-2">
               {currentLevelFolders.map((folder, idx) => {
-                const FolderIcon = folder.icon || Folder;
                 const isSelected = selectedFolderPaths.has(folder.path);
+                const folderHash = hashString(folder.path);
+                const folderArt = FOLDER_ART_PRESETS[folderHash % FOLDER_ART_PRESETS.length];
+                const folderSeed = (folderHash % 97) + 1;
+
+                // Zero-quota peeking sheets: derive strictly from already-loaded `files` or folder counts
+                const loadedMatches = files
+                  .filter(
+                    (f) =>
+                      f.folder === folder.path ||
+                      (f.folder ? f.folder.startsWith(folder.path + "/") : false)
+                  )
+                  .slice(0, 4);
+
+                const peekingFiles: FolderFile[] =
+                  loadedMatches.length > 0
+                    ? loadedMatches.map((f) => ({
+                        name: f.filename,
+                        meta: formatBytes(f.byte_size),
+                      }))
+                    : folder.fileCount > 0 || folder.subfolderCount > 0
+                    ? [
+                        ...(folder.subfolderCount > 0
+                          ? [
+                              {
+                                name: `${folder.subfolderCount} ${
+                                  folder.subfolderCount === 1 ? "subfolder" : "subfolders"
+                                }`,
+                                meta: "Folder",
+                              },
+                            ]
+                          : []),
+                        ...(folder.fileCount > 0
+                          ? [
+                              {
+                                name: `${folder.fileCount} ${
+                                  folder.fileCount === 1 ? "file" : "files"
+                                }`,
+                                meta:
+                                  folder.totalBytes && folder.totalBytes > 0
+                                    ? formatBytes(folder.totalBytes)
+                                    : "Stored",
+                              },
+                            ]
+                          : []),
+                      ]
+                    : [];
+
+                const folderMeta =
+                  folder.fileCount === 0 && folder.subfolderCount === 0
+                    ? "Empty"
+                    : folder.fileCount > 0
+                    ? `${folder.fileCount} ${folder.fileCount === 1 ? "file" : "files"}${
+                        folder.totalBytes && folder.totalBytes > 0
+                          ? ` • ${formatBytes(folder.totalBytes)}`
+                          : ""
+                      }${
+                        folder.subfolderCount > 0
+                          ? ` • ${folder.subfolderCount} ${
+                              folder.subfolderCount === 1 ? "folder" : "folders"
+                            }`
+                          : ""
+                      }`
+                    : `${folder.subfolderCount} ${
+                        folder.subfolderCount === 1 ? "folder" : "folders"
+                      }`;
+
                 return (
                   <div
                     key={`folder-${folder.path}-${idx}`}
                     suppressHydrationWarning
-                    onClick={() => navigateToFolder(folder.path)}
-                    className={`group relative p-3 rounded-2xl border transition-all duration-150 cursor-pointer shadow-2xs select-none flex items-center justify-between gap-3 min-h-[66px] ${
-                      isSelected
-                        ? "border-blue-500 ring-2 ring-blue-500/50 bg-blue-500/5 dark:bg-blue-500/10 shadow-md"
-                        : "border-border bg-card hover:bg-muted/40 hover:border-blue-500/40 text-foreground"
+                    className={`group relative rounded-3xl p-1.5 transition-all duration-150 ${
+                      isSelected ? "ring-2 ring-blue-500/80 bg-blue-500/5 dark:bg-blue-500/10" : ""
                     }`}
                     title={folder.path}
                   >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      {/* Checkbox for dynamic batch select */}
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => {
-                          e.stopPropagation();
-                          const next = new Set(selectedFolderPaths);
-                          if (next.has(folder.path)) next.delete(folder.path);
-                          else next.add(folder.path);
-                          setSelectedFolderPaths(next);
-                        }}
-                        className={`w-4 h-4 rounded border-border text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0 transition-opacity ${
-                          isSelected || selectedFolderPaths.size > 0
-                            ? "opacity-100"
-                            : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                        }`}
-                        title={`Select folder '${folder.name}'`}
-                        aria-label={`Select folder '${folder.name}'`}
-                      />
+                    {/* Checkbox for dynamic batch select */}
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => {
+                        e.stopPropagation();
+                        const next = new Set(selectedFolderPaths);
+                        if (next.has(folder.path)) next.delete(folder.path);
+                        else next.add(folder.path);
+                        setSelectedFolderPaths(next);
+                      }}
+                      className={`absolute left-3.5 top-3.5 z-30 w-4 h-4 rounded border-border text-blue-600 focus:ring-blue-500 cursor-pointer transition-opacity shadow-sm ${
+                        isSelected || selectedFolderPaths.size > 0
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      }`}
+                      title={`Select folder '${folder.name}'`}
+                      aria-label={`Select folder '${folder.name}'`}
+                    />
 
-                      <div
-                        className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 border transition-transform group-hover:scale-105 ${
-                          folder.bg && folder.color
-                            ? `${folder.bg} ${folder.color}`
-                            : "bg-amber-500/10 border-amber-500/20 text-amber-500"
-                        }`}
-                      >
-                        <FolderIcon className="w-4 h-4 sm:w-5 sm:h-5 fill-current/20" />
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className="text-xs sm:text-sm font-semibold text-foreground group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors leading-snug break-words line-clamp-2"
-                          title={folder.name}
-                        >
-                          {folder.name}
-                        </div>
-                        <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-0.5 truncate">
-                          {folder.fileCount === 0 && folder.subfolderCount === 0
-                            ? "Empty"
-                            : folder.fileCount > 0
-                            ? `${folder.fileCount} ${folder.fileCount === 1 ? "file" : "files"}${
-                                folder.totalBytes && folder.totalBytes > 0
-                                  ? ` • ${formatBytes(folder.totalBytes)}`
-                                  : ""
-                              }${
-                                folder.subfolderCount > 0
-                                  ? ` • ${folder.subfolderCount} ${
-                                      folder.subfolderCount === 1 ? "folder" : "folders"
-                                    }`
-                                  : ""
-                              }`
-                            : `${folder.subfolderCount} ${
-                                folder.subfolderCount === 1 ? "folder" : "folders"
-                              }`}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Right side actions in subtle glass pill - Never covers folder name and takes 0px flow width */}
-                    {!folder.isSpecial && (
-                      <div
-                        suppressHydrationWarning
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1 bg-card/95 dark:bg-card/95 backdrop-blur-md px-1.5 py-1 rounded-xl border border-border/80 shadow-md opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-all z-10"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFolderToRename({
-                              id: folder.id,
-                              name: folder.name,
-                              path: folder.path,
-                              parentPath: folder.parentPath,
-                              depth: folder.path.split("/").length,
-                              createdAt: new Date().toISOString(),
-                              updatedAt: new Date().toISOString(),
-                              totalFiles: folder.fileCount,
-                              totalBytes: folder.totalBytes || 0,
-                              totalSubfolders: folder.subfolderCount,
-                            });
-                            setRenameFolderNameInput(folder.name);
-                            setRenameFolderError(null);
-                          }}
-                          className="p-1 hover:bg-muted text-muted-foreground hover:text-foreground rounded-lg transition cursor-pointer"
-                          title={`Rename folder '${folder.name}'`}
-                          aria-label={`Rename folder '${folder.name}'`}
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setFolderToMove({
-                              id: folder.id,
-                              name: folder.name,
-                              path: folder.path,
-                              parentPath: folder.parentPath,
-                              depth: folder.path.split("/").length,
-                              createdAt: new Date().toISOString(),
-                              updatedAt: new Date().toISOString(),
-                              totalFiles: folder.fileCount,
-                              totalBytes: 0,
-                              totalSubfolders: folder.subfolderCount,
-                            });
-                            setFolderMoveTarget(folder.parentPath || "");
-                          }}
-                          className="p-1 hover:bg-muted text-muted-foreground hover:text-foreground rounded-lg transition cursor-pointer"
-                          title={`Move folder '${folder.name}'`}
-                          aria-label={`Move folder '${folder.name}'`}
-                        >
-                          <Move className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFolderToDelete({
-                              id: folder.id,
-                              name: folder.name,
-                              path: folder.path,
-                              parentPath: folder.parentPath,
-                              depth: folder.path.split("/").length,
-                              createdAt: new Date().toISOString(),
-                              updatedAt: new Date().toISOString(),
-                              totalFiles: folder.fileCount,
-                              totalBytes: 0,
-                              totalSubfolders: folder.subfolderCount,
-                            });
-                          }}
-                          className="p-1 hover:bg-rose-500/10 text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition cursor-pointer"
-                          title={`Delete folder '${folder.name}'`}
-                          aria-label={`Delete folder '${folder.name}'`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
+                    <GlassFolder
+                      width={240}
+                      label={folder.name}
+                      meta={folderMeta}
+                      tone={resolvedTheme === "dark" ? "dark" : "light"}
+                      art={folderArt}
+                      seed={folderSeed}
+                      files={peekingFiles}
+                      action={folder.isSpecial ? "none" : "more"}
+                      appearDelay={Math.min(idx * 45, 360)}
+                      onFolderClick={() => navigateToFolder(folder.path)}
+                      menu={
+                        folder.isSpecial
+                          ? []
+                          : [
+                              {
+                                label: "Rename",
+                                onSelect: () => {
+                                  setFolderToRename({
+                                    id: folder.id,
+                                    name: folder.name,
+                                    path: folder.path,
+                                    parentPath: folder.parentPath,
+                                    depth: folder.path.split("/").length,
+                                    createdAt: new Date().toISOString(),
+                                    updatedAt: new Date().toISOString(),
+                                    totalFiles: folder.fileCount,
+                                    totalBytes: folder.totalBytes || 0,
+                                    totalSubfolders: folder.subfolderCount,
+                                  });
+                                  setRenameFolderNameInput(folder.name);
+                                  setRenameFolderError(null);
+                                },
+                              },
+                              {
+                                label: "Move",
+                                onSelect: () => {
+                                  setFolderToMove({
+                                    id: folder.id,
+                                    name: folder.name,
+                                    path: folder.path,
+                                    parentPath: folder.parentPath,
+                                    depth: folder.path.split("/").length,
+                                    createdAt: new Date().toISOString(),
+                                    updatedAt: new Date().toISOString(),
+                                    totalFiles: folder.fileCount,
+                                    totalBytes: 0,
+                                    totalSubfolders: folder.subfolderCount,
+                                  });
+                                  setFolderMoveTarget(folder.parentPath || "");
+                                },
+                              },
+                              {
+                                label: "Delete",
+                                danger: true,
+                                onSelect: () => {
+                                  setFolderToDelete({
+                                    id: folder.id,
+                                    name: folder.name,
+                                    path: folder.path,
+                                    parentPath: folder.parentPath,
+                                    depth: folder.path.split("/").length,
+                                    createdAt: new Date().toISOString(),
+                                    updatedAt: new Date().toISOString(),
+                                    totalFiles: folder.fileCount,
+                                    totalBytes: 0,
+                                    totalSubfolders: folder.subfolderCount,
+                                  });
+                                },
+                              },
+                            ]
+                      }
+                    />
                   </div>
                 );
               })}
