@@ -53,10 +53,10 @@ export async function POST(
         : "Purge completed with warnings",
       details: result,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error(`Error executing stale release purge for ${appId}:`, err);
     return NextResponse.json(
-      { error: "Internal Server Error during purge", details: err.message },
+      { error: "Internal Server Error during purge", details: err instanceof Error ? err.message : String(err) },
       { status: 500 }
     );
   }

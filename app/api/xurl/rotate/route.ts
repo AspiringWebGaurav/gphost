@@ -65,7 +65,7 @@ export async function POST(req: NextRequest) {
     await setActiveXurlApiKey(trimmedKey);
 
     // 3. Persist verified test status into PostgreSQL database & Redis
-    const savedTest = await saveXurlVerificationToDatabase(candidateStatus, 7, auth.user.id);
+    await saveXurlVerificationToDatabase(candidateStatus, 7, auth.user.id);
 
     // 4. Best-effort update to .env.local file on disk for persistent cold-starts
     try {

@@ -109,9 +109,10 @@ export async function GET(
       headers.set("ETag", s3Res.ETag.replace(/^"|"$/g, ""));
     }
 
+    const s3Body = s3Res.Body as { transformToWebStream?: () => ReadableStream } | undefined;
     const bodyStream =
-      typeof (s3Res.Body as any).transformToWebStream === "function"
-        ? (s3Res.Body as any).transformToWebStream()
+      typeof s3Body?.transformToWebStream === "function"
+        ? s3Body.transformToWebStream()
         : (s3Res.Body as unknown as ReadableStream);
 
     return new NextResponse(bodyStream, {

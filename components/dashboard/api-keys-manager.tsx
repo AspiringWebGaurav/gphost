@@ -242,9 +242,13 @@ export function ApiKeysManager({ initialKeys = [] }: ApiKeysManagerProps) {
   }, [keys, searchKeyQuery]);
 
   // Reset page to 1 whenever search query or pageSize changes
-  useEffect(() => {
+  const [prevSearchKeyQuery, setPrevSearchKeyQuery] = useState(searchKeyQuery);
+  const [prevPageSize, setPrevPageSize] = useState(pageSize);
+  if (searchKeyQuery !== prevSearchKeyQuery || pageSize !== prevPageSize) {
+    setPrevSearchKeyQuery(searchKeyQuery);
+    setPrevPageSize(pageSize);
     setCurrentPage(1);
-  }, [searchKeyQuery, pageSize]);
+  }
 
   // Pagination calculation
   const totalItems = filteredKeys.length;

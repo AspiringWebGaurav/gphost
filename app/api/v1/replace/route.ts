@@ -191,7 +191,7 @@ export async function POST(req: NextRequest) {
     if ("errorResponse" in authRes) {
       return authRes.errorResponse;
     }
-    const { userId, profile } = authRes.auth;
+    const { userId } = authRes.auth;
     const adminClient = createAdminClient();
 
     const contentType = req.headers.get("content-type") || "";
@@ -502,7 +502,7 @@ export async function POST(req: NextRequest) {
 
       // Mode B Step 2: Old binary cleanup / archiving
       const isReleaseBinary =
-        Boolean((existingFile as any).is_release_locked) ||
+        Boolean((existingFile as { is_release_locked?: boolean }).is_release_locked) ||
         stagedPayload.slug === "gpn-app" ||
         stagedPayload.slug === "gpn-app-sig";
 

@@ -129,8 +129,9 @@ export async function POST(
           { status: 422 }
         );
       }
-    } catch (headErr: any) {
-      if (headErr?.name === "NotFound" || headErr?.$metadata?.httpStatusCode === 404) {
+    } catch (headErr: unknown) {
+      const errObj = headErr as { name?: string; $metadata?: { httpStatusCode?: number } } | null;
+      if (errObj?.name === "NotFound" || errObj?.$metadata?.httpStatusCode === 404) {
         return NextResponse.json(
           { error: "Binary object physically missing from Cloudflare R2 storage" },
           { status: 404 }
@@ -159,7 +160,7 @@ export async function POST(
             })
           );
           if (s3Res.Body) {
-            const sigBytes = await (s3Res.Body as any).transformToByteArray();
+            const sigBytes = await (s3Res.Body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
             signatureText = Buffer.from(sigBytes).toString("utf8").trim();
             resolvedSigFileId = sFile.id;
           }
@@ -179,9 +180,9 @@ export async function POST(
     // Parse and validate signature format
     try {
       parseMinisignSignature(signatureText);
-    } catch (parseErr: any) {
+    } catch (parseErr: unknown) {
       return NextResponse.json(
-        { error: `Invalid Minisign signature format: ${parseErr.message}` },
+        { error: `Invalid Minisign signature format: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}` },
         { status: 422 }
       );
     }
@@ -199,7 +200,7 @@ export async function POST(
       if (!getRes.Body) {
         return NextResponse.json({ error: "Failed to read binary stream from storage" }, { status: 500 });
       }
-      const binBytes = await (getRes.Body as any).transformToByteArray();
+      const binBytes = await (getRes.Body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
       binBuffer = Buffer.from(binBytes);
 
       const verification = verifyMinisignSignature(trustedPublicKey, signatureText, binBuffer);
@@ -426,9 +427,9 @@ export async function POST(
       },
       { status: 200 }
     );
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error(`[${appId} Release Publish Error]:`, err);
-    return NextResponse.json({ error: err.message || "Failed to publish release" }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to publish release" }, { status: 500 });
   } finally {
     if (lockAcquired && redis) {
       try {

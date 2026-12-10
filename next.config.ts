@@ -92,34 +92,7 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: "/raw/(gpn-app|gpn-app-sig)",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
-        source: "/api/v1/releases/:appId/download/:version*",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400",
-          },
-        ],
-      },
-      {
         source: "/api/v1/releases/:appId/latest",
-        headers: [
-          {
-            key: "Cache-Control",
-            value: "public, max-age=30, s-maxage=60, stale-while-revalidate=300",
-          },
-        ],
-      },
-      {
-        source: "/api/v1/releases/:appId/history",
         headers: [
           {
             key: "Cache-Control",

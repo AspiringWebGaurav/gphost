@@ -48,7 +48,24 @@ export function StorageProvider({
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
 
   // Instantly reflect updated server component props from layout.tsx (e.g. on router.refresh())
-  useEffect(() => {
+  const [prevProfileStorage, setPrevProfileStorage] = useState({
+    storage_used_bytes: initialProfile.storage_used_bytes,
+    quota_bytes: initialProfile.quota_bytes,
+    reserved_bytes: initialProfile.reserved_bytes,
+    activeFilesCount: initialActiveFilesCount,
+  });
+  if (
+    initialProfile.storage_used_bytes !== prevProfileStorage.storage_used_bytes ||
+    initialProfile.quota_bytes !== prevProfileStorage.quota_bytes ||
+    initialProfile.reserved_bytes !== prevProfileStorage.reserved_bytes ||
+    initialActiveFilesCount !== prevProfileStorage.activeFilesCount
+  ) {
+    setPrevProfileStorage({
+      storage_used_bytes: initialProfile.storage_used_bytes,
+      quota_bytes: initialProfile.quota_bytes,
+      reserved_bytes: initialProfile.reserved_bytes,
+      activeFilesCount: initialActiveFilesCount,
+    });
     if (typeof initialProfile.storage_used_bytes === "number") {
       setStorageUsedBytes(initialProfile.storage_used_bytes);
     }
@@ -59,12 +76,7 @@ export function StorageProvider({
       setReservedBytes(initialProfile.reserved_bytes);
     }
     setActiveFilesCount(initialActiveFilesCount);
-  }, [
-    initialProfile.storage_used_bytes,
-    initialProfile.quota_bytes,
-    initialProfile.reserved_bytes,
-    initialActiveFilesCount,
-  ]);
+  }
 
   const isAdmin = initialProfile.role === "admin";
   const isUnlimited = quotaBytes === -1 || isAdmin;

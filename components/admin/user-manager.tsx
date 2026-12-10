@@ -18,6 +18,7 @@ import {
   FileBox,
   HardDrive,
   RotateCw,
+  Trash2,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 
@@ -243,6 +244,31 @@ export function UserManager({
         prev.map((u) => (u.id === target.id ? { ...u, status: previousStatus } : u))
       );
       alert(err instanceof Error ? err.message : "Failed to update user status");
+    } finally {
+      setProcessingUserId(null);
+    }
+  };
+
+  const handleDeleteRevokedUser = async (target: AdminUserProfile) => {
+    if (!window.confirm(`Permanently delete ${target.email} from the users list and database?`)) {
+      return;
+    }
+
+    setProcessingUserId(target.id);
+    try {
+      const res = await fetch(`/api/admin/users/${target.id}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || "Failed to delete user");
+      }
+
+      setUsers((prev) => prev.filter((u) => u.id !== target.id));
+      setFeedbackToast(`Deleted ${target.email} from the user list.`);
+      setTimeout(() => setFeedbackToast(null), 4000);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Failed to delete user");
     } finally {
       setProcessingUserId(null);
     }
@@ -607,19 +633,30 @@ export function UserManager({
                           )}
 
                           {(u.status === "revoked" || u.status === "rejected") && (
-                            <button
-                              type="button"
-                              onClick={() => handleQuickStatusChange(u, "approved")}
-                              disabled={processingUserId === u.id}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-[0.98] text-emerald-600 dark:text-emerald-400 font-medium text-xs transition border border-emerald-500/25 cursor-pointer disabled:opacity-50"
-                            >
-                              {processingUserId === u.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <RotateCw className="w-3.5 h-3.5 text-emerald-500" />
-                              )}
-                              <span>Restore</span>
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleQuickStatusChange(u, "approved")}
+                                disabled={processingUserId === u.id}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-[0.98] text-emerald-600 dark:text-emerald-400 font-medium text-xs transition border border-emerald-500/25 cursor-pointer disabled:opacity-50"
+                              >
+                                {processingUserId === u.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <RotateCw className="w-3.5 h-3.5 text-emerald-500" />
+                                )}
+                                <span>Restore</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteRevokedUser(u)}
+                                disabled={processingUserId === u.id}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 active:scale-[0.98] text-rose-600 dark:text-rose-400 font-medium text-xs transition border border-rose-500/25 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                                <span>Delete</span>
+                              </button>
+                            </>
                           )}
                         </>
                       )}
@@ -833,22 +870,34 @@ export function UserManager({
                                   </button>
                                 )}
 
-                                {/* 3. REVOKED / REJECTED USER ACTIONS: Re-activate / Restore */}
+                                {/* 3. REVOKED / REJECTED USER ACTIONS: Re-activate / Restore / Delete */}
                                 {(u.status === "revoked" || u.status === "rejected") && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleQuickStatusChange(u, "approved")}
-                                    disabled={processingUserId === u.id}
-                                    title="Re-activate access for this user"
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-[0.98] text-emerald-600 dark:text-emerald-400 font-medium text-[11px] transition border border-emerald-500/25 cursor-pointer shadow-2xs disabled:opacity-50"
-                                  >
-                                    {processingUserId === u.id ? (
-                                      <Loader2 className="w-3 h-3 animate-spin" />
-                                    ) : (
-                                      <RotateCw className="w-3 h-3 text-emerald-500" />
-                                    )}
-                                    <span>Restore</span>
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleQuickStatusChange(u, "approved")}
+                                      disabled={processingUserId === u.id}
+                                      title="Re-activate access for this user"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-[0.98] text-emerald-600 dark:text-emerald-400 font-medium text-[11px] transition border border-emerald-500/25 cursor-pointer shadow-2xs disabled:opacity-50"
+                                    >
+                                      {processingUserId === u.id ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <RotateCw className="w-3 h-3 text-emerald-500" />
+                                      )}
+                                      <span>Restore</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRevokedUser(u)}
+                                      disabled={processingUserId === u.id}
+                                      title="Permanently delete this revoked user from list"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 active:scale-[0.98] text-rose-600 dark:text-rose-400 font-medium text-[11px] transition border border-rose-500/25 cursor-pointer shadow-2xs disabled:opacity-50"
+                                    >
+                                      <Trash2 className="w-3 h-3 text-rose-500" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </>
                                 )}
                               </>
                             )}

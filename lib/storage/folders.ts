@@ -2,7 +2,6 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { redis } from "@/lib/redis/client";
 import { moveR2Object, deleteR2Object } from "@/lib/storage/r2";
 import { purgeShareLinkRedisData } from "@/lib/storage/lifecycle";
-import { deleteXurlLink } from "@/lib/xurl/client";
 
 export * from "@/lib/storage/folder-utils";
 import {
@@ -15,7 +14,6 @@ import {
   getFolderDepth,
   getBreadcrumbs,
   extractFolderFromR2Key,
-  sanitizeFolderName,
 } from "@/lib/storage/folder-utils";
 
 
@@ -225,7 +223,7 @@ export async function createFolder(
 
     // 1. Try Supabase
     try {
-      const upsertPayload: Record<string, any> = {
+      const upsertPayload: Record<string, unknown> = {
         user_id: userId,
         name: segName,
         path: currentAccumulated,
@@ -322,7 +320,7 @@ export async function updateFolderMetadata(
   };
 
   try {
-    const payload: Record<string, any> = {
+    const payload: Record<string, unknown> = {
       updated_at: now,
     };
     if (isImm !== undefined) payload.is_immutable = isImm;
@@ -383,7 +381,8 @@ export async function listFolderContents(
     }
   }
 
-  let { data: dbFiles, error: filesErr } = await filesQuery;
+  const { data: initialDbFiles, error: filesErr } = await filesQuery;
+  let dbFiles = initialDbFiles;
 
   if (filesErr) {
     console.warn("[listFolderContents] filesQuery error with share_links, falling back to core columns:", filesErr.message);
@@ -513,9 +512,9 @@ export async function relocateFolder(
   if (sourceFolder?.is_immutable && !options?.force) {
     const err = new Error(
       `FOLDER_IMMUTABLE: Folder '${oldNorm}' is marked IMMUTABLE (special purpose: ${sourceFolder.purpose || "locked"}). Pass 'force: true' to rename or move.`
-    );
-    (err as any).code = "FOLDER_IMMUTABLE";
-    (err as any).status = 409;
+    ) as Error & { code?: string; status?: number };
+    err.code = "FOLDER_IMMUTABLE";
+    err.status = 409;
     throw err;
   }
 
@@ -581,7 +580,7 @@ export async function relocateFolder(
   let updatedFilesCount = 0;
   if (filesToMove && filesToMove.length > 0) {
     const moveResults = await Promise.allSettled(
-      filesToMove.map(async (file: any) => {
+      filesToMove.map(async (file: { id: string; r2_key: string; sanitized_name?: string }) => {
         let newR2Key: string;
         if (file.r2_key.startsWith(`${oldNorm}/`)) {
           newR2Key = `${newNorm}/${file.r2_key.substring(oldNorm.length + 1)}`;
@@ -599,7 +598,7 @@ export async function relocateFolder(
         return true;
       })
     );
-    updatedFilesCount = moveResults.filter((r: any) => r.status === "fulfilled" && r.value).length;
+    updatedFilesCount = moveResults.filter((r) => r.status === "fulfilled" && r.value).length;
   }
 
   return {
@@ -683,9 +682,9 @@ export async function deleteFolder(
   if (immutableFolder && !options?.force) {
     const err = new Error(
       `FOLDER_IMMUTABLE: Folder '${immutableFolder.path}' is marked as IMMUTABLE (special purpose: ${immutableFolder.purpose || "locked"}). Pass '?force=true' or 'confirmImmutable: true' to force deletion.`
-    );
-    (err as any).code = "FOLDER_IMMUTABLE";
-    (err as any).status = 409;
+    ) as Error & { code?: string; status?: number };
+    err.code = "FOLDER_IMMUTABLE";
+    err.status = 409;
     throw err;
   }
 
@@ -704,7 +703,7 @@ export async function deleteFolder(
 
   if (candidateFiles && candidateFiles.length > 0 && !options?.force) {
     const candidateFileIds = candidateFiles.map((f) => f.id);
-    let lockedFile: any = null;
+    let lockedFile: { sanitized_name?: string; filename?: string } | null = null;
     try {
       const { data: lockedReleases } = await adminClient
         .from("app_releases")
@@ -717,16 +716,16 @@ export async function deleteFolder(
           (f) => f.id === lockedReleases[0].binary_file_id || f.id === lockedReleases[0].signature_file_id
         ) || { sanitized_name: `Release v${lockedReleases[0].version}` };
       }
-    } catch (relErr: any) {
-      console.warn("[deleteFolder] Release lock check warning:", relErr?.message);
+    } catch (relErr: unknown) {
+      console.warn("[deleteFolder] Release lock check warning:", relErr instanceof Error ? relErr.message : String(relErr));
     }
 
     if (lockedFile) {
       const err = new Error(
         `RELEASE_LOCKED: Folder contains release-locked binary '${lockedFile.sanitized_name || lockedFile.filename}'. Pass '?force=true' to override.`
-      );
-      (err as any).code = "RELEASE_LOCKED";
-      (err as any).status = 409;
+      ) as Error & { code?: string; status?: number };
+      err.code = "RELEASE_LOCKED";
+      err.status = 409;
       throw err;
     }
   }

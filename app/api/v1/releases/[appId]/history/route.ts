@@ -45,7 +45,21 @@ export async function GET(
     const proto = req.headers.get("x-forwarded-proto") || (host?.startsWith("localhost") ? "http" : "https");
     const origin = host ? `${proto}://${host}` : process.env.NEXT_PUBLIC_APP_URL || "https://gphost.eu.cc";
 
-    const formatted = (releases || []).map((r: any) => {
+    interface ReleaseHistoryRow {
+      id: string;
+      version: string;
+      release_notes: string | null;
+      is_active: boolean;
+      is_locked: boolean;
+      is_published: boolean;
+      binary_sha256: string | null;
+      binary_byte_size: number | null;
+      published_at: string | null;
+      created_at: string;
+      binary_file: { id: string; sanitized_name?: string; filename?: string; byte_size?: number } | Array<{ id: string; sanitized_name?: string; filename?: string; byte_size?: number }> | null;
+    }
+
+    const formatted = ((releases || []) as ReleaseHistoryRow[]).map((r) => {
       const fileRecord = r.binary_file
         ? Array.isArray(r.binary_file)
           ? r.binary_file[0]
@@ -81,7 +95,7 @@ export async function GET(
         },
       }
     );
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to fetch release history" }, { status: 500 });
+  } catch (err: unknown) {
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to fetch release history" }, { status: 500 });
   }
 }

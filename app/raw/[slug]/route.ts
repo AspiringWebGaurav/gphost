@@ -393,11 +393,13 @@ export async function GET(
         3600,
         meta.mime_type
       );
-      const isImmutable = slug === "gpn-app" || slug === "gpn-app-sig";
-      // Never cache non-immutable release 307 redirects so binary/extension updates propagate immediately
+      const isImmutable = (slug === "gpn-app" || slug === "gpn-app-sig") && !meta.password_hash && meta.max_downloads === null;
+      // Cache immutable 307 redirects on Global Edge CDN (300s << 3600s presigned URL TTL); never cache mutable or restricted redirects
       const cacheControl = isImmutable
-        ? "public, max-age=120, s-maxage=600, must-revalidate"
-        : "no-store, no-cache, must-revalidate";
+        ? "public, max-age=60, s-maxage=300, stale-while-revalidate=60"
+        : meta.password_hash || meta.max_downloads !== null
+          ? "private, no-store, no-cache, must-revalidate"
+          : "no-store, no-cache, must-revalidate";
 
       return NextResponse.redirect(presignedUrl, {
         status: 307,

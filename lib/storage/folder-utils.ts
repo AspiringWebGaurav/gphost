@@ -38,7 +38,7 @@ export interface FolderContents {
   folder: FolderItem | null;
   breadcrumbs: FolderBreadcrumb[];
   subfolders: FolderItem[];
-  files: any[];
+  files: Array<Record<string, unknown>>;
   totalSubfolders: number;
   totalFiles: number;
   totalBytes: number;

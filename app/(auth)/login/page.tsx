@@ -27,6 +27,14 @@ function formatAuthError(raw: string | null): string | null {
   if (!raw) return null;
   const lower = raw.toLowerCase();
 
+  // Missing Supabase environment configuration (e.g. .env.local not unpacked)
+  if (
+    lower.includes("url and api key are required") ||
+    lower.includes("url and key are required")
+  ) {
+    return "Missing Supabase configuration (.env.local). Unpack the workspace vault or configure NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.";
+  }
+
   // Cancelled by user
   if (lower.includes("access_denied") || lower.includes("denied") || lower.includes("cancel")) {
     return "Google sign-in was cancelled. You can try again whenever you're ready.";

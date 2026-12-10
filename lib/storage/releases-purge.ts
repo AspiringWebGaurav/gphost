@@ -35,7 +35,18 @@ const PROTECTED_SLUGS = new Set([
  * Audit check: returns true if a file is an immutable base installer, companion extension,
  * or protected permanent asset that MUST NEVER be purged under any circumstances.
  */
-function isProtectedAsset(file: any, appId: string, baseFileId: string | null): boolean {
+interface ReleaseFileAsset {
+  id: string;
+  sanitized_name?: string | null;
+  filename?: string | null;
+  r2_key?: string | null;
+  folder?: string | null;
+  is_permanent?: boolean | null;
+  expiry_preset?: string | null;
+  share_links?: { slug?: string | null } | Array<{ slug?: string | null }> | null;
+}
+
+function isProtectedAsset(file: ReleaseFileAsset | null | undefined, appId: string, baseFileId: string | null): boolean {
   if (!file) return false;
   if (baseFileId && file.id === baseFileId) return true;
 
@@ -51,7 +62,7 @@ function isProtectedAsset(file: any, appId: string, baseFileId: string | null): 
   // 1. Any file associated with a permanent or protected vanity slug
   if (
     shareList.some(
-      (s: any) =>
+      (s: { slug?: string | null }) =>
         s?.slug &&
         (PROTECTED_SLUGS.has(s.slug.toLowerCase()) ||
           s.slug.endsWith("-desktop") ||
@@ -153,21 +164,21 @@ export async function purgeStaleReleaseBinaries(
 
         if (cleanApp === "downex") {
           return (
-            shareList.some((s: any) => s.slug === "downex-desktop" || s.slug === "downex-base" || s.slug === "downex-app") ||
+            shareList.some((s: { slug?: string | null }) => s.slug === "downex-desktop" || s.slug === "downex-base" || s.slug === "downex-app") ||
             folder.includes("downex-immutable-base") ||
             r2Key.includes("downex-immutable-base") ||
             (name.includes("downex") && name.includes("0.0.0"))
           );
         } else if (cleanApp === "gpn") {
           return (
-            shareList.some((s: any) => s.slug === "gpn-app" || s.slug === "gpn-desktop") ||
+            shareList.some((s: { slug?: string | null }) => s.slug === "gpn-app" || s.slug === "gpn-desktop") ||
             folder.includes("gpn-dynamic-update/0.0.0") ||
             (name.includes("gaurav_personal_notes") && name.includes("0.0.0"))
           );
         } else {
           return (
             shareList.some(
-              (s: any) =>
+              (s: { slug?: string | null }) =>
                 s.slug === `${cleanApp}-desktop` ||
                 s.slug === `${cleanApp}-app` ||
                 s.slug === `${cleanApp}-base`
@@ -262,8 +273,8 @@ export async function purgeStaleReleaseBinaries(
       if (file.r2_key) {
         try {
           await deleteR2Object(file.r2_key);
-        } catch (r2Err: any) {
-          errors.push(`Layer 1 R2 delete failed for key ${file.r2_key}: ${r2Err.message}`);
+        } catch (r2Err: unknown) {
+          errors.push(`Layer 1 R2 delete failed for key ${file.r2_key}: ${r2Err instanceof Error ? r2Err.message : String(r2Err)}`);
         }
       }
 
@@ -274,7 +285,7 @@ export async function purgeStaleReleaseBinaries(
         ? [file.share_links]
         : [];
       const hasProtectedSlug = shareList.some(
-        (s: any) =>
+        (s: { slug?: string | null }) =>
           s?.slug &&
           (PROTECTED_SLUGS.has(s.slug.toLowerCase()) ||
             s.slug.endsWith("-desktop") ||
@@ -379,8 +390,8 @@ export async function purgeStaleReleaseBinaries(
           }
         }
       }
-    } catch (l2Err: any) {
-      errors.push(`Layer 2 reconciliation sweep error: ${l2Err.message}`);
+    } catch (l2Err: unknown) {
+      errors.push(`Layer 2 reconciliation sweep error: ${l2Err instanceof Error ? l2Err.message : String(l2Err)}`);
     }
 
     // -------------------------------------------------------------------------
@@ -413,8 +424,8 @@ export async function purgeStaleReleaseBinaries(
       final_storage_bytes: totalUsed,
       errors,
     };
-  } catch (err: any) {
-    errors.push(`Unexpected error in purge engine: ${err.message}`);
+  } catch (err: unknown) {
+    errors.push(`Unexpected error in purge engine: ${err instanceof Error ? err.message : String(err)}`);
     return {
       success: false,
       baseFileId: null,

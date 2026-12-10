@@ -38,7 +38,7 @@ export default async function FilesPage() {
 
   // Initial Server-Side Query (Page 1, pageSize 20) with schema fallback
   // STRICT PRIVACY: r2_key is used server-side only to extract folder prefix and never passed to client
-  let initialFilesRaw: any[] | null = null;
+  let initialFilesRaw: Array<Record<string, unknown>> | null = null;
   let count: number | null = 0;
 
   const primaryRes = await adminClient

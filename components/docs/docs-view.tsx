@@ -29,8 +29,6 @@ import {
   Layers,
   RefreshCw,
   FolderTree,
-  FolderPlus,
-  Folder,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { BrandLogo } from "@/components/ui/brand-logo";

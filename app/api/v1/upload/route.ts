@@ -196,7 +196,7 @@ export async function POST(req: NextRequest) {
 
       // Desired vanity custom slug if requested (e.g. gpn-app)
       const customSlugInput = ((formData.get("slug") || formData.get("customSlug")) as string | null)?.trim().toLowerCase();
-      let targetSlug = customSlugInput || "";
+      const targetSlug = customSlugInput || "";
 
       if (targetSlug && !noShareLink) {
         if (!/^[a-z0-9_-]{3,48}$/.test(targetSlug)) {
@@ -367,7 +367,7 @@ export async function POST(req: NextRequest) {
             .maybeSingle();
 
           if (oldShare && oldShare.file) {
-            const oldFile = (Array.isArray(oldShare.file) ? oldShare.file[0] : oldShare.file) as any;
+            const oldFile = (Array.isArray(oldShare.file) ? oldShare.file[0] : oldShare.file) as { id?: string; user_id?: string; r2_key?: string; byte_size?: number } | null;
             if (oldFile && oldFile.user_id === userId) {
               if (oldFile.r2_key && oldFile.r2_key !== r2Key) {
                 await deleteR2Object(oldFile.r2_key).catch(() => false);

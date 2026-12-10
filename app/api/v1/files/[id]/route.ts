@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest, markFileApiAccessed } from "@/lib/auth/api-keys";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { headR2Object, deleteR2Object, moveR2Object, copyR2Object } from "@/lib/storage/r2";
+import { headR2Object, deleteR2Object, moveR2Object } from "@/lib/storage/r2";
 import { sanitizeFilename } from "@/lib/storage/sanitizer";
 import { purgeShareLinkRedisData } from "@/lib/storage/lifecycle";
 import { deleteXurlLink } from "@/lib/xurl/client";

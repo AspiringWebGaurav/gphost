@@ -66,9 +66,11 @@ export function DashboardContent({
   }
 
   // Authoritatively sync state when Server Component re-renders (e.g. router.refresh())
-  useEffect(() => {
+  const [prevInitialFiles, setPrevInitialFiles] = useState(initialFiles);
+  if (initialFiles !== prevInitialFiles) {
+    setPrevInitialFiles(initialFiles);
     setFiles(initialFiles);
-  }, [initialFiles]);
+  }
 
   const dashboardStats = overrideStats || stats || {
     totalFiles: initialFiles.length,

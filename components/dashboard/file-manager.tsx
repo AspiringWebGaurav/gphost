@@ -48,15 +48,12 @@ import {
   Users,
   Flame,
   RotateCcw,
-  Package,
   FolderPlus,
   FolderInput,
-  FolderTree,
   CornerLeftUp,
   Home,
   Edit2,
   Move,
-  MoreVertical,
   ArrowDown,
   ArrowUp,
 } from "lucide-react";
@@ -390,12 +387,14 @@ export function FileManager({
   initialTotalPages,
   initialCustomFolders = [],
   initialFolderTree = [],
-  canCreatePermanent = false,
   isPremium = false,
   currentUserId,
 }: FileManagerProps) {
   const router = useRouter();
   const deletedFolderPathsRef = useRef<Set<string>>(new Set());
+  const [deletedFolderPaths, setDeletedFolderPaths] = useState<Set<string>>(() => new Set());
+  const initialCustomFoldersRef = useRef(initialCustomFolders);
+  const initialFilesRef = useRef(initialFiles);
 
   // Master pool storing all known files in local memory across all folders and navigations
   const masterFilesMapRef = useRef<Map<string, SafeFileItem>>(
@@ -447,52 +446,57 @@ export function FileManager({
 
   // Client mount effect: load persisted user preferences safely after hydration completes
   useEffect(() => {
-    setCurrentTime(Date.now());
+    const timer = setTimeout(() => {
+      setCurrentTime(Date.now());
 
-    try {
-      const savedSort = localStorage.getItem("gphost_file_sort_by");
-      if (
-        savedSort &&
-        ["recent", "created_at", "byte_size", "sanitized_name", "expires_at"].includes(savedSort)
-      ) {
-        setSortBy(savedSort as FileSortOption);
-      }
-    } catch {}
-
-    try {
-      const savedView = localStorage.getItem("gphost_file_view_mode");
-      if (savedView === "grid" || savedView === "list") {
-        setViewMode(savedView);
-      }
-    } catch {}
-
-    try {
-      const savedFolders = localStorage.getItem("gphost_custom_folders");
-      if (savedFolders) {
-        const parsed = JSON.parse(savedFolders);
-        if (Array.isArray(parsed)) {
-          // Reconcile: Only retain folders confirmed by server OR actively containing files in initialFiles
-          const activeFileFolders = new Set<string>();
-          for (const f of initialFiles) {
-            if (f.folder) {
-              const top = f.folder.split("/")[0];
-              if (top) activeFileFolders.add(top);
-              activeFileFolders.add(f.folder);
-            }
-          }
-          const serverSet = new Set(initialCustomFolders || []);
-          const validFolders = parsed.filter(
-            (folderName: string) => serverSet.has(folderName) || activeFileFolders.has(folderName)
-          );
-          // Permanently purge deleted/ghost folders from localStorage
-          localStorage.setItem("gphost_custom_folders", JSON.stringify(validFolders));
-          setCustomFolders(Array.from(new Set([...(initialCustomFolders || []), ...validFolders])));
+      try {
+        const savedSort = localStorage.getItem("gphost_file_sort_by");
+        if (
+          savedSort &&
+          ["recent", "created_at", "byte_size", "sanitized_name", "expires_at"].includes(savedSort)
+        ) {
+          setSortBy(savedSort as FileSortOption);
         }
-      } else if (initialCustomFolders && initialCustomFolders.length > 0) {
-        localStorage.setItem("gphost_custom_folders", JSON.stringify(initialCustomFolders));
-        setCustomFolders(initialCustomFolders);
-      }
-    } catch {}
+      } catch {}
+
+      try {
+        const savedView = localStorage.getItem("gphost_file_view_mode");
+        if (savedView === "grid" || savedView === "list") {
+          setViewMode(savedView);
+        }
+      } catch {}
+
+      try {
+        const savedFolders = localStorage.getItem("gphost_custom_folders");
+        const initFolders = initialCustomFoldersRef.current;
+        const initFiles = initialFilesRef.current;
+        if (savedFolders) {
+          const parsed = JSON.parse(savedFolders);
+          if (Array.isArray(parsed)) {
+            // Reconcile: Only retain folders confirmed by server OR actively containing files in initialFiles
+            const activeFileFolders = new Set<string>();
+            for (const f of initFiles) {
+              if (f.folder) {
+                const top = f.folder.split("/")[0];
+                if (top) activeFileFolders.add(top);
+                activeFileFolders.add(f.folder);
+              }
+            }
+            const serverSet = new Set(initFolders || []);
+            const validFolders = parsed.filter(
+              (folderName: string) => serverSet.has(folderName) || activeFileFolders.has(folderName)
+            );
+            // Permanently purge deleted/ghost folders from localStorage
+            localStorage.setItem("gphost_custom_folders", JSON.stringify(validFolders));
+            setCustomFolders(Array.from(new Set([...(initFolders || []), ...validFolders])));
+          }
+        } else if (initFolders && initFolders.length > 0) {
+          localStorage.setItem("gphost_custom_folders", JSON.stringify(initFolders));
+          setCustomFolders(initFolders);
+        }
+      } catch {}
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   // Sync custom folders when initialCustomFolders changes (e.g. from server refresh)
@@ -518,10 +522,13 @@ export function FileManager({
         try {
           localStorage.setItem("gphost_custom_folders", JSON.stringify(merged));
         } catch {}
+        if (merged.length === prev.length && merged.every((v, i) => v === prev[i])) {
+          return prev;
+        }
         return merged;
       });
     }
-  }, [initialCustomFolders]);
+  }, [initialCustomFolders, files]);
 
   // Keep master pool, files, totalCount, and totalPages in sync when Server Component re-renders
   useEffect(() => {
@@ -631,7 +638,6 @@ export function FileManager({
     totalSubfolders: number;
     totalFiles: number;
   } | null>(null);
-  const [isLoadingFolderContents, setIsLoadingFolderContents] = useState(false);
 
   // Folder Modals
   const [showNewFolderModal, setShowNewFolderModal] = useState(false);
@@ -1263,13 +1269,16 @@ export function FileManager({
     // Check URL on initial mount (e.g. user refreshed or shared link with ?folder=...)
     const initialParams = new URLSearchParams(window.location.search);
     const initialFolder = initialParams.get("folder");
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
     if (initialFolder && initialFolder !== "all") {
-      navigateToFolder(initialFolder, { pushHistory: false, fromPopState: false });
       navHistoryRef.current = ["all", initialFolder];
       navIndexRef.current = 1;
-      setCanGoBack(true);
-      setCanGoForward(false);
       window.history.replaceState({ folder: initialFolder }, "", window.location.href);
+      initTimer = setTimeout(() => {
+        navigateToFolder(initialFolder, { pushHistory: false, fromPopState: false });
+        setCanGoBack(true);
+        setCanGoForward(false);
+      }, 0);
     } else {
       window.history.replaceState({ folder: "all" }, "", window.location.href);
     }
@@ -1288,6 +1297,7 @@ export function FileManager({
 
     window.addEventListener("popstate", handlePopState);
     return () => {
+      if (initTimer) clearTimeout(initTimer);
       window.removeEventListener("popstate", handlePopState);
     };
   }, [navigateToFolder]);
@@ -1684,7 +1694,6 @@ export function FileManager({
     [displayedFiles, selectedFileIds]
   );
 
-  const protectedFiles: SafeFileItem[] = [];
   const deletableFiles = selectedFiles;
 
   const handleBulkDeleteConfirm = async () => {
@@ -1732,6 +1741,7 @@ export function FileManager({
         const top = df.split("/")[0];
         if (top) deletedFolderPathsRef.current.add(top);
       }
+      setDeletedFolderPaths(new Set(deletedFolderPathsRef.current));
       setCustomFolders((prev) => {
         const next = prev.filter((f) => !deletedFolderList.some((df) => f === df || f.startsWith(`${df}/`)));
         try {
@@ -2050,6 +2060,7 @@ export function FileManager({
       deletedFolderPathsRef.current.add(deletedPath);
       const topDeleted = deletedPath.split("/")[0];
       if (topDeleted) deletedFolderPathsRef.current.add(topDeleted);
+      setDeletedFolderPaths(new Set(deletedFolderPathsRef.current));
 
       setCustomFolders((prev) => {
         const next = prev.filter((f) => f !== deletedPath && !f.startsWith(`${deletedPath}/`));
@@ -2187,22 +2198,6 @@ export function FileManager({
     }
   };
 
-  const handleDeleteCustomFolder = (folderName: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    setFolderToDelete({
-      id: folderName,
-      name: getFolderNameFromPath(folderName),
-      path: folderName,
-      parentPath: getFolderParentPath(folderName),
-      depth: folderName.split("/").length,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      totalFiles: files.filter((f) => f.folder === folderName).length,
-      totalBytes: 0,
-      totalSubfolders: 0,
-    });
-  };
-
   const handleCreateShare = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedFileForShare) return;
@@ -2296,15 +2291,15 @@ export function FileManager({
     const system = new Set(["all", "websites", "images", "documents", "media", "archives"]);
     const set = new Set<string>();
     for (const f of customFolders) {
-      if (!system.has(f) && !deletedFolderPathsRef.current.has(f)) {
+      if (!system.has(f) && !deletedFolderPaths.has(f)) {
         const top = f.split("/")[0];
-        if (top && !deletedFolderPathsRef.current.has(top)) set.add(top);
+        if (top && !deletedFolderPaths.has(top)) set.add(top);
       }
     }
     for (const f of files) {
       if (f.folder && !system.has(f.folder)) {
         const top = f.folder.split("/")[0];
-        if (top && !deletedFolderPathsRef.current.has(top) && !deletedFolderPathsRef.current.has(f.folder)) {
+        if (top && !deletedFolderPaths.has(top) && !deletedFolderPaths.has(f.folder)) {
           set.add(top);
         }
       }
@@ -2315,14 +2310,14 @@ export function FileManager({
         if (
           topPath &&
           !system.has(topPath) &&
-          !deletedFolderPathsRef.current.has(topPath)
+          !deletedFolderPaths.has(topPath)
         ) {
           set.add(topPath);
         }
       }
     }
     return Array.from(set);
-  }, [customFolders, files, folderTree]);
+  }, [customFolders, files, folderTree, deletedFolderPaths]);
 
   const currentLevelFolders = React.useMemo(() => {
     const isAtRoot = category === "all";
@@ -2353,7 +2348,7 @@ export function FileManager({
           if (
             isRootFolder &&
             !p.includes("/") &&
-            !deletedFolderPathsRef.current.has(p) &&
+            !deletedFolderPaths.has(p) &&
             !["all", "websites", "images", "documents", "media", "archives"].includes(p)
           ) {
             const matchingFiles = files.filter(
@@ -2383,7 +2378,7 @@ export function FileManager({
         if (
           !f.includes("/") &&
           !folderMap.has(f) &&
-          !deletedFolderPathsRef.current.has(f) &&
+          !deletedFolderPaths.has(f) &&
           !["all", "websites", "images", "documents", "media", "archives"].includes(f)
         ) {
           const matchingFiles = files.filter(
@@ -2454,7 +2449,7 @@ export function FileManager({
     if (currentFolderData?.subfolders) {
       for (const sf of currentFolderData.subfolders) {
         const p = sf.path;
-        if (!p || subMap.has(p) || deletedFolderPathsRef.current.has(p)) continue;
+        if (!p || subMap.has(p) || deletedFolderPaths.has(p)) continue;
         // MUST be an immediate direct child of current category
         const isChild =
           sf.parent_path === category ||
@@ -2494,7 +2489,7 @@ export function FileManager({
         const childSegment = rel.split("/")[0];
         if (childSegment) {
           const childPath = `${category}/${childSegment}`;
-          if (!subMap.has(childPath) && !deletedFolderPathsRef.current.has(childPath)) {
+          if (!subMap.has(childPath) && !deletedFolderPaths.has(childPath)) {
             const matchingFiles = files.filter(
               (file) => file.folder === childPath || file.folder?.startsWith(`${childPath}/`)
             );
@@ -2522,7 +2517,7 @@ export function FileManager({
         if (n.path === category && n.children) {
           for (const c of n.children) {
             const cp = c.path;
-            if (!subMap.has(cp) && !deletedFolderPathsRef.current.has(cp)) {
+            if (!subMap.has(cp) && !deletedFolderPaths.has(cp)) {
               const matchingFiles = files.filter(
                 (file) => file.folder === cp || file.folder?.startsWith(`${cp}/`)
               );
@@ -2572,11 +2567,31 @@ export function FileManager({
         ? a.name.localeCompare(b.name, undefined, { numeric: true })
         : b.name.localeCompare(a.name, undefined, { numeric: true });
     });
-  }, [category, currentFolderData, allDynamicFolders, files, searchQuery, sortBy, sortOrder]);
+  }, [category, currentFolderData, allDynamicFolders, files, folderTree, deletedFolderPaths, searchQuery, sortBy, sortOrder]);
+
+  useEffect(() => {
+    if (!lastLiveAction) return;
+    const timer = setTimeout(() => {
+      setLastLiveAction(null);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [lastLiveAction]);
+
+  const breadcrumbCrumbs = React.useMemo(() => {
+    if (
+      category === "all" ||
+      ["websites", "images", "documents", "media", "archives"].includes(category)
+    ) {
+      return [];
+    }
+    return currentFolderData?.breadcrumbs?.length
+      ? currentFolderData.breadcrumbs.filter((b) => b.path)
+      : getBreadcrumbs(category).filter((b) => b.path);
+  }, [category, currentFolderData]);
 
   const isAtRoot = category === "all" || !category || category === "/" || category === "root";
   const isBackDisabled = isAtRoot || !canGoBack;
-  const isForwardDisabled = !canGoForward || navIndexRef.current >= navHistoryRef.current.length - 1;
+  const isForwardDisabled = !canGoForward;
   const isUpDisabled = isAtRoot;
 
   return (
@@ -2691,32 +2706,27 @@ export function FileManager({
                     {category}
                   </span>
                 ) : (
-                  (() => {
-                    const crumbs = currentFolderData?.breadcrumbs?.length
-                      ? currentFolderData.breadcrumbs.filter((b) => b.path)
-                      : getBreadcrumbs(category).filter((b) => b.path);
-                    return crumbs.map((crumb, idx) => {
-                      const isLast = idx === crumbs.length - 1;
-                      return (
-                        <React.Fragment key={`crumb-${crumb.path || idx}-${idx}`}>
-                          {idx > 0 && <span className="text-muted-foreground/60">/</span>}
-                          {isLast ? (
-                            <span className="text-blue-600 dark:text-blue-400 font-bold shrink-0">
-                              {crumb.name}
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => navigateToFolder(crumb.path)}
-                              className="hover:text-foreground hover:underline cursor-pointer shrink-0"
-                            >
-                              {crumb.name}
-                            </button>
-                          )}
-                        </React.Fragment>
-                      );
-                    });
-                  })()
+                  breadcrumbCrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbCrumbs.length - 1;
+                    return (
+                      <React.Fragment key={`crumb-${crumb.path || idx}-${idx}`}>
+                        {idx > 0 && <span className="text-muted-foreground/60">/</span>}
+                        {isLast ? (
+                          <span className="text-blue-600 dark:text-blue-400 font-bold shrink-0">
+                            {crumb.name}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => navigateToFolder(crumb.path)}
+                            className="hover:text-foreground hover:underline cursor-pointer shrink-0"
+                          >
+                            {crumb.name}
+                          </button>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
                 )}
               </>
             )}
@@ -2831,7 +2841,7 @@ export function FileManager({
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-medium border transition-all duration-300 shadow-2xs select-none shrink-0 ${
               isRevalidating
                 ? "bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400"
-                : lastLiveAction && Date.now() - lastLiveAction.timestamp < 3500
+                : lastLiveAction
                 ? "bg-blue-500/15 border-blue-500/40 text-blue-600 dark:text-blue-300 ring-1 ring-blue-500/30 scale-102"
                 : "bg-emerald-500/10 border-emerald-500/20 text-emerald-600 dark:text-emerald-400"
             }`}
@@ -2849,7 +2859,7 @@ export function FileManager({
             <span className="font-semibold text-[11px]">
               {isRevalidating
                 ? "Refreshing live..."
-                : lastLiveAction && Date.now() - lastLiveAction.timestamp < 3500
+                : lastLiveAction
                 ? lastLiveAction.message
                 : "Live Sync"}
             </span>

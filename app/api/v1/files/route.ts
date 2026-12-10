@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
     query = query.order(sortColumn, { ascending: isAsc }).range(from, to);
 
     const primaryRes = await query;
-    let data = primaryRes.data as Array<Record<string, any>> | null;
+    let data = primaryRes.data as Array<Record<string, unknown>> | null;
     let count = primaryRes.count;
     let queryError = primaryRes.error;
 
@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
         fallbackQuery = fallbackQuery.or(`sanitized_name.ilike.%${searchQuery}%,filename.ilike.%${searchQuery}%`);
       }
       const fallbackRes = await fallbackQuery.order(sortBy, { ascending: sortOrder === "asc" }).range(from, to);
-      data = fallbackRes.data as Array<Record<string, any>> | null;
+      data = fallbackRes.data as Array<Record<string, unknown>> | null;
       count = fallbackRes.count;
       queryError = fallbackRes.error;
     }

@@ -223,7 +223,7 @@ export async function POST(req: NextRequest) {
               .maybeSingle();
 
             if (oldShare && oldShare.file && oldShare.file_id !== fileId) {
-              const oldFile = (Array.isArray(oldShare.file) ? oldShare.file[0] : oldShare.file) as any;
+              const oldFile = (Array.isArray(oldShare.file) ? oldShare.file[0] : oldShare.file) as { id?: string; user_id?: string; r2_key?: string; byte_size?: number } | null;
               if (oldFile && oldFile.user_id === userId) {
                 if (oldFile.r2_key && oldFile.r2_key !== file.r2_key) {
                   await deleteR2Object(oldFile.r2_key).catch(() => false);

@@ -1,15 +1,20 @@
 import { redirect } from "next/navigation";
-import { requireApprovedUser } from "@/lib/auth/session";
+import { isAuthoritativeAdmin, requireApprovedUser } from "@/lib/auth/session";
 import { listUserApiKeys } from "@/lib/auth/api-keys";
 import { SettingsForm } from "@/components/dashboard/settings-form";
 import { XurlSettingsCard } from "@/components/dashboard/xurl-settings-card";
 import { ApiKeysManager } from "@/components/dashboard/api-keys-manager";
 import { GdprComplianceCard } from "@/components/dashboard/gdpr-compliance-card";
-import { Settings } from "lucide-react";
+import { MaintenanceModeCard } from "@/components/dashboard/maintenance-mode-card";
+import { SettingsTabs } from "@/components/dashboard/settings-tabs";
 
 export const dynamic = "force-dynamic";
 
-export default async function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string }>;
+}) {
   let profile, user;
   try {
     const auth = await requireApprovedUser();
@@ -25,25 +30,12 @@ export default async function SettingsPage() {
 
   // Pre-fetch active API keys on server to eliminate client mount network roundtrips
   const initialKeys = await listUserApiKeys(user.id).catch(() => []);
+  const isOwner = isAuthoritativeAdmin(profile.email);
+  const resolvedSearchParams = searchParams ? await searchParams : {};
+  const initialTab = isOwner && resolvedSearchParams?.tab === "owner" ? "owner" : "account";
 
-  return (
-    <div className="space-y-4 sm:space-y-5 max-w-5xl mx-auto">
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-border/60">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 border border-blue-500/20 shadow-2xs">
-            <Settings className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-foreground truncate">
-              Account &amp; Developer Settings
-            </h1>
-            <p className="text-xs text-muted-foreground truncate">
-              Manage your profile identity, GDPR data transparency, and developer API keys.
-            </p>
-          </div>
-        </div>
-      </div>
-
+  const accountContent = (
+    <>
       <SettingsForm
         initialProfile={{
           email: profile.email,
@@ -67,7 +59,15 @@ export default async function SettingsPage() {
       />
 
       <ApiKeysManager initialKeys={initialKeys} />
-    </div>
+    </>
+  );
+
+  return (
+    <SettingsTabs
+      isOwner={isOwner}
+      initialTab={initialTab}
+      accountContent={accountContent}
+      ownerContent={isOwner ? <MaintenanceModeCard /> : null}
+    />
   );
 }
-

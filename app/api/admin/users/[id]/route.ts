@@ -265,3 +265,83 @@ export async function PATCH(
     return NextResponse.json({ success: false, error: "INTERNAL_SERVER_ERROR" }, { status: 500 });
   }
 }
+
+export async function DELETE(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { user: adminUser } = await requireAdminUser();
+    const { id: targetUserId } = await context.params;
+
+    if (!targetUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId)) {
+      return NextResponse.json(
+        { success: false, error: "INVALID_USER_ID", message: "Target user ID must be a valid UUID" },
+        { status: 400 }
+      );
+    }
+
+    const { success: allowed } = await adminOpRatelimit.limit(adminUser.id);
+    if (!allowed) {
+      return NextResponse.json(
+        { success: false, error: "RATE_LIMITED", message: "Admin rate limit exceeded." },
+        { status: 429 }
+      );
+    }
+
+    const adminClient = createAdminClient();
+    const { data: targetUser, error: fetchError } = await adminClient
+      .from("profiles")
+      .select("id, email, status")
+      .eq("id", targetUserId)
+      .single();
+
+    if (fetchError || !targetUser) {
+      return NextResponse.json(
+        { success: false, error: "USER_NOT_FOUND", message: "Target user profile not found" },
+        { status: 404 }
+      );
+    }
+
+    if (targetUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() || adminUser.id === targetUserId) {
+      return NextResponse.json(
+        { success: false, error: "CANNOT_DELETE_PROTECTED", message: "Owner or self account cannot be deleted." },
+        { status: 400 }
+      );
+    }
+
+    if (targetUser.status !== "revoked" && targetUser.status !== "rejected") {
+      return NextResponse.json(
+        { success: false, error: "USER_NOT_REVOKED", message: "Revoke the user before deleting them from the list." },
+        { status: 400 }
+      );
+    }
+
+    await adminClient.from("access_requests").delete().eq("user_id", targetUserId);
+    const { error: profileDelErr } = await adminClient.from("profiles").delete().eq("id", targetUserId);
+    if (profileDelErr) {
+      return NextResponse.json(
+        { success: false, error: "DELETE_FAILED", message: profileDelErr.message },
+        { status: 400 }
+      );
+    }
+
+    try {
+      await adminClient.auth.admin.deleteUser(targetUserId);
+    } catch {
+      // Auth user may already be removed
+    }
+
+    return NextResponse.json({ success: true, deletedId: targetUserId });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : "Internal Server Error";
+    if (errorMsg === "UNAUTHENTICATED") {
+      return NextResponse.json({ success: false, error: "UNAUTHENTICATED" }, { status: 401 });
+    }
+    if (errorMsg.includes("FORBIDDEN")) {
+      return NextResponse.json({ success: false, error: "FORBIDDEN" }, { status: 403 });
+    }
+    console.error("[Admin Users API DELETE] Error:", errorMsg);
+    return NextResponse.json({ success: false, error: "INTERNAL_SERVER_ERROR" }, { status: 500 });
+  }
+}

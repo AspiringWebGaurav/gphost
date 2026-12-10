@@ -373,6 +373,42 @@ export async function listR2Objects(prefix?: string): Promise<{ key: string; siz
   }
 }
 
+export interface R2ObjectSummary {
+  key: string;
+  size: number;
+  lastModified: string | null;
+}
+
+/**
+ * Lists all objects in Cloudflare R2 (paginating with ContinuationToken)
+ * with size and lastModified metadata for Maintenance Mode & R2 Explorer.
+ */
+export async function listAllR2Objects(prefix?: string): Promise<R2ObjectSummary[]> {
+  const client = getR2Client();
+  const results: R2ObjectSummary[] = [];
+  let continuationToken: string | undefined;
+
+  do {
+    const command = new ListObjectsV2Command({
+      Bucket: R2_BUCKET_NAME,
+      Prefix: prefix,
+      ContinuationToken: continuationToken,
+    });
+    const res = await client.send(command);
+    for (const obj of res.Contents || []) {
+      if (!obj.Key) continue;
+      results.push({
+        key: obj.Key,
+        size: obj.Size || 0,
+        lastModified: obj.LastModified ? obj.LastModified.toISOString() : null,
+      });
+    }
+    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (continuationToken);
+
+  return results;
+}
+
 /**
  * Copies an R2 object from sourceKey to destinationKey within the bucket.
  */

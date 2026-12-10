@@ -24,20 +24,29 @@ export async function GET(
       return NextResponse.json({ error: "Invalid or missing 'appId' parameter" }, { status: 400 });
     }
 
-    const manifestCacheKey = `release:${appId}:latest:manifest`;
+    const isProduction =
+      process.env.VERCEL_ENV === "production" ||
+      (process.env.NODE_ENV === "production" && !process.env.VERCEL_ENV);
+    const canonicalOrigin = (process.env.NEXT_PUBLIC_APP_URL || "https://gphost.eu.cc").replace(/\/+$/, "");
     const forwardedHost = req.headers.get("x-forwarded-host") || req.headers.get("host");
     const forwardedProto =
       req.headers.get("x-forwarded-proto") || (forwardedHost?.startsWith("localhost") ? "http" : "https");
-    const origin = forwardedHost
-      ? `${forwardedProto}://${forwardedHost}`
-      : process.env.NEXT_PUBLIC_APP_URL || "https://gphost.eu.cc";
+    const origin = isProduction
+      ? canonicalOrigin
+      : forwardedHost
+        ? `${forwardedProto}://${forwardedHost}`
+        : canonicalOrigin;
+    const hostScope = (forwardedHost || "local").replace(/[^a-zA-Z0-9.:_-]/g, "_");
+    const manifestCacheKey = isProduction
+      ? `release:${appId}:latest:manifest`
+      : `release:${appId}:latest:manifest:${hostScope}`;
 
-    // 1. Resilient Redis Cache Check (short 15s TTL)
+    // 1. Resilient Redis Cache Check (short 60s TTL)
     if (redis) {
       try {
-        let cached = await redis.get<any>(manifestCacheKey);
-        if (!cached && appId === "gpn") {
-          cached = await redis.get<any>("gpn:release:latest:manifest");
+        let cached = await redis.get<Record<string, unknown>>(manifestCacheKey);
+        if (!cached && isProduction && appId === "gpn") {
+          cached = await redis.get<Record<string, unknown>>("gpn:release:latest:manifest");
         }
         if (cached && typeof cached === "object" && cached.version) {
           return NextResponse.json(cached, {
@@ -58,7 +67,18 @@ export async function GET(
     const adminClient = createAdminClient();
 
     // 2. Query Atomic Active Release from public.app_releases
-    let activeRelease: any = null;
+    interface ActiveReleaseRecord {
+      version: string;
+      release_notes?: string | null;
+      signature_text?: string | null;
+      binary_sha256?: string | null;
+      binary_byte_size?: number | null;
+      published_at?: string | null;
+      created_at?: string | null;
+      binary_r2_key?: string | null;
+      binary_file?: unknown;
+    }
+    let activeRelease: ActiveReleaseRecord | null = null;
     try {
       const { data, error } = await adminClient
         .from("app_releases")
@@ -132,7 +152,7 @@ export async function GET(
             })
           );
           if (sigRes.Body) {
-            const bytes = await (sigRes.Body as any).transformToByteArray();
+            const bytes = await (sigRes.Body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
             signature = Buffer.from(bytes).toString("utf-8").trim();
           }
         } catch {}
@@ -217,10 +237,10 @@ export async function GET(
         "X-Manifest-Source": "database",
       },
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[Release Latest Manifest Error]:", err);
     return NextResponse.json(
-      { error: "Internal Server Error fetching release manifest", details: err.message },
+      { error: "Internal Server Error fetching release manifest", details: err instanceof Error ? err.message : String(err) },
       { status: 500 }
     );
   }

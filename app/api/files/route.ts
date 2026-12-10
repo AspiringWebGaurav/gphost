@@ -145,7 +145,7 @@ export async function GET(req: NextRequest) {
       }
     } catch {}
 
-    let [filesRes, shareLinksRes] = await Promise.all([
+    const [initialFilesRes, shareLinksRes] = await Promise.all([
       buildQuery(selectWithRelease),
       hasCachedStats
         ? Promise.resolve({ data: null, error: null })
@@ -159,6 +159,7 @@ export async function GET(req: NextRequest) {
             .eq("files.status", "ACTIVE")
             .eq("is_active", true),
     ]);
+    let filesRes = initialFilesRes;
 
     // Resilient schema fallback: if sha256 or is_release_locked is not yet migrated, fall back seamlessly
     if (filesRes.error && (filesRes.error.code === "42703" || filesRes.error.message?.includes("column"))) {

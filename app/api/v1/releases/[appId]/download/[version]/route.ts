@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2Client, R2_BUCKET_NAME } from "@/lib/storage/r2";
-import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
 
 export const dynamic = "force-dynamic";
 
@@ -89,7 +89,7 @@ export async function GET(
       return NextResponse.redirect(presignedUrl, {
         status: 307,
         headers: {
-          "Cache-Control": "private, no-cache, no-store, max-age=0, must-revalidate",
+          "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=60",
           "Access-Control-Allow-Origin": "*",
         },
       });
@@ -122,14 +122,14 @@ export async function GET(
     headers.set("Cache-Control", "public, max-age=86400, s-maxage=31536000, stale-while-revalidate=86400");
     headers.set("Access-Control-Allow-Origin", "*");
 
-    return new NextResponse(stream as any, {
+    return new NextResponse(stream as BodyInit, {
       status: 200,
       headers,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[Release Version Download Error]:", err);
     return NextResponse.json(
-      { error: "Failed to stream release binary", details: err.message },
+      { error: "Failed to stream release binary", details: err instanceof Error ? err.message : String(err) },
       { status: 500 }
     );
   }

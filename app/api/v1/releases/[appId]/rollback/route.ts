@@ -45,7 +45,16 @@ export async function POST(
     const adminClient = createAdminClient();
     const r2Client = getR2Client();
 
-    let targetRelease: any = null;
+    interface ReleaseRollbackRow {
+      id: string;
+      version: string;
+      binary_r2_key: string;
+      binary_sha256: string | null;
+      binary_byte_size: number | null;
+      binary_file_id: string | null;
+      signature_file_id: string | null;
+    }
+    let targetRelease: ReleaseRollbackRow | null = null;
 
     if (targetVersion && typeof targetVersion === "string") {
       const cleanTarget = targetVersion.trim().replace(/^v/, "");
@@ -82,6 +91,10 @@ export async function POST(
       targetRelease = previousReleases[1];
     }
 
+    if (!targetRelease) {
+      return NextResponse.json({ error: "Target release not found" }, { status: 404 });
+    }
+
     // 2. Physical Object Verification in Cloudflare R2
     try {
       const headRes = await r2Client.send(
@@ -96,10 +109,10 @@ export async function POST(
           { status: 422 }
         );
       }
-    } catch (headErr: any) {
+    } catch (headErr: unknown) {
       return NextResponse.json(
         {
-          error: `Target release binary for v${targetRelease.version} physically missing from Cloudflare R2: ${headErr.message}`,
+          error: `Target release binary for v${targetRelease.version} physically missing from Cloudflare R2: ${headErr instanceof Error ? headErr.message : String(headErr)}`,
         },
         { status: 404 }
       );
@@ -181,8 +194,8 @@ export async function POST(
       },
       { status: 200 }
     );
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error("[Release Rollback Error]:", err);
-    return NextResponse.json({ error: err.message || "Failed to rollback release" }, { status: 500 });
+    return NextResponse.json({ error: err instanceof Error ? err.message : "Failed to rollback release" }, { status: 500 });
   }
 }
