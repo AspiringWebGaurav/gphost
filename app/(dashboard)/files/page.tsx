@@ -5,6 +5,7 @@ import { getApiManagedFileIds } from "@/lib/auth/api-keys";
 import { extractFolderFromR2Key, buildFolderTree } from "@/lib/storage/folder-utils";
 import { getAllUserFolders } from "@/lib/storage/folders";
 import { FileManager, SafeFileItem } from "@/components/dashboard/file-manager";
+import { getBatchFileStats } from "@/lib/telemetry/stats";
 
 export const dynamic = "force-dynamic";
 
@@ -121,7 +122,13 @@ export default async function FilesPage() {
     share_links?: DbShareLink | DbShareLink[] | null;
   }
 
-  const initialFiles: SafeFileItem[] = ((initialFilesRaw as unknown as DbFileItem[]) || []).map((f) => {
+  const rawInitialList = (initialFilesRaw as unknown as DbFileItem[]) || [];
+  const statsMap = await getBatchFileStats(
+    adminClient,
+    rawInitialList.map((f) => f.id)
+  );
+
+  const initialFiles: SafeFileItem[] = rawInitialList.map((f) => {
     const rawShareLinks: DbShareLink[] = Array.isArray(f.share_links)
       ? f.share_links
       : f.share_links
@@ -142,6 +149,7 @@ export default async function FilesPage() {
     );
     const dynamicFolder = extractFolderFromR2Key(f.r2_key);
     const folder = dynamicFolder || null;
+    const fileStats = statsMap.get(f.id);
 
     return {
       id: f.id,
@@ -164,6 +172,8 @@ export default async function FilesPage() {
       folder,
       sha256: f.sha256 || null,
       is_release_locked: Boolean(f.is_release_locked),
+      view_count: fileStats?.views ?? 0,
+      download_count: fileStats?.downloads ?? 0,
     };
   });
 

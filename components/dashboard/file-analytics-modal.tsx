@@ -29,9 +29,12 @@ export function FileAnalyticsModal({ fileId, filename, onClose }: FileAnalyticsM
   const [error, setError] = useState<string | null>(null);
   const [selectedCountry, setSelectedCountry] = useState<string | null>(null);
 
-  const fetchAnalytics = useCallback(async () => {
+  const fetchAnalytics = useCallback(async (bypassCache = false) => {
     try {
-      const res = await fetch(`/api/files/${fileId}/analytics`);
+      const qs = bypassCache ? "?refresh=1" : "";
+      const res = await fetch(`/api/files/${fileId}/analytics${qs}`, {
+        cache: "no-store",
+      });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Failed to load telemetry");
@@ -47,7 +50,7 @@ export function FileAnalyticsModal({ fileId, filename, onClose }: FileAnalyticsM
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      void fetchAnalytics();
+      void fetchAnalytics(false);
     }, 0);
     return () => clearTimeout(timer);
   }, [fetchAnalytics]);
@@ -55,7 +58,7 @@ export function FileAnalyticsModal({ fileId, filename, onClose }: FileAnalyticsM
   const handleRefresh = () => {
     setLoading(true);
     setError(null);
-    void fetchAnalytics();
+    void fetchAnalytics(true);
   };
 
   return (
@@ -75,7 +78,7 @@ export function FileAnalyticsModal({ fileId, filename, onClose }: FileAnalyticsM
                 </span>
               </h3>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Real-time visitor analytics &amp; geographical request breakdown
+                On-demand edge analytics &amp; geographical breakdown (click refresh to update)
               </p>
             </div>
           </div>

@@ -11,6 +11,7 @@ import {
   Trash2,
   ExternalLink,
   Download,
+  Eye,
   Activity,
   RotateCw,
   AlertTriangle,
@@ -42,6 +43,7 @@ export interface ShareLinkItem {
   mime_type?: string;
   is_site?: boolean;
   download_count: number;
+  view_count?: number;
   max_downloads: number | null;
   is_single_use: boolean;
   is_password_protected: boolean;
@@ -166,6 +168,9 @@ export function LinksTable({
         });
         if (trimmedQuery) {
           params.set("q", trimmedQuery);
+        }
+        if (force) {
+          params.set("refresh", "1");
         }
 
         const res = await authFetch(`/api/links?${params.toString()}`, {
@@ -364,26 +369,38 @@ export function LinksTable({
 
   return (
     <div className="space-y-4">
-      {/* Search Bar */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          placeholder="Search active share links by filename or slug..."
-          className="w-full pl-10 pr-9 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition"
-        />
-        {searchTerm && (
-          <button
-            type="button"
-            onClick={() => setSearchTerm("")}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-            title="Clear search"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        )}
+      {/* Search Bar & Manual On-Demand Refresh */}
+      <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5 flex-1 min-w-0 px-3.5 py-2.5 bg-card border border-border rounded-xl focus-within:ring-2 focus-within:ring-blue-500/30 transition">
+          <Search className="w-4 h-4 text-muted-foreground shrink-0 pointer-events-none" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search active share links by filename or slug..."
+            className="flex-1 min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+          {searchTerm && (
+            <button
+              type="button"
+              onClick={() => setSearchTerm("")}
+              className="text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+              title="Clear search"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void fetchLinksPage(page, searchTerm, true)}
+          disabled={loading}
+          title="Refresh link stats on demand"
+          className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-card border border-border hover:bg-muted text-xs font-medium text-foreground transition cursor-pointer shrink-0 disabled:opacity-50"
+        >
+          <RotateCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-blue-500" : ""}`} />
+          <span className="hidden sm:inline">Refresh</span>
+        </button>
       </div>
 
       {fetchError && (
@@ -447,6 +464,17 @@ export function LinksTable({
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1 text-xs">
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/20 text-[11px] font-medium shrink-0"
+                        title="Total views (preview & direct stream)"
+                      >
+                        <Eye className="w-3 h-3 text-blue-500 shrink-0" />
+                        <span>
+                          <strong>{link.view_count ?? 0}</strong>{" "}
+                          {(link.view_count ?? 0) === 1 ? "view" : "views"}
+                        </span>
+                      </span>
+
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20 text-[11px] font-medium shrink-0">
                         <Download className="w-3 h-3 text-purple-500 shrink-0" />
                         <span>

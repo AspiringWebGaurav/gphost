@@ -1,7 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2Client, R2_BUCKET_NAME } from "@/lib/storage/r2";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { logFileEvent } from "@/lib/telemetry/events";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +33,7 @@ export async function GET(
     let binaryR2Key = "";
     let binaryByteSize = 0;
     let fileName = `${appId}-setup-${cleanVersion}.exe`;
+    let binaryFileId: string | null = null;
 
     const { data: release } = await adminClient
       .from("app_releases")
@@ -53,6 +55,9 @@ export async function GET(
           ? release.binary_file[0]
           : release.binary_file
         : null;
+      if (fileRecord?.id) {
+        binaryFileId = fileRecord.id;
+      }
       if (fileRecord?.sanitized_name || fileRecord?.filename) {
         fileName = fileRecord.sanitized_name || fileRecord.filename;
       }
@@ -68,6 +73,7 @@ export async function GET(
         .maybeSingle();
 
       if (fallbackFile) {
+        binaryFileId = fallbackFile.id;
         binaryR2Key = fallbackFile.r2_key;
         binaryByteSize = fallbackFile.byte_size;
         fileName = fallbackFile.sanitized_name || fallbackFile.filename;
@@ -79,6 +85,13 @@ export async function GET(
         { error: `Release binary for ${appId} version v${cleanVersion} not found` },
         { status: 404 }
       );
+    }
+
+    if (binaryFileId) {
+      const targetFileId = binaryFileId;
+      after(async () => {
+        await logFileEvent({ fileId: targetFileId, eventType: "download", req });
+      });
     }
 
     // 2. Offload download bandwidth to Cloudflare R2 Edge (Zero Vercel Fast Origin Transfer)

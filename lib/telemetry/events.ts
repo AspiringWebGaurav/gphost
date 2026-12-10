@@ -1,11 +1,38 @@
-import { NextRequest } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { redis } from "@/lib/redis/client";
+
+const BINARY_DOWNLOAD_EXTENSIONS = [
+  ".exe",
+  ".msi",
+  ".dmg",
+  ".appimage",
+  ".zip",
+  ".tar.gz",
+  ".tgz",
+  ".iso",
+  ".sig",
+];
+
+/**
+ * Returns true for binary/archive installer filenames that are always downloaded
+ * rather than streamed inline in a browser.
+ */
+export function isBinaryDownloadFilename(filename: string | null | undefined): boolean {
+  const lower = (filename || "").toLowerCase();
+  return BINARY_DOWNLOAD_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+export interface HeaderReader {
+  headers: {
+    get(name: string): string | null;
+  };
+}
 
 export interface LogEventParams {
   fileId: string;
   shareLinkId?: string | null;
   eventType: "download" | "preview" | "raw_view";
-  req: NextRequest;
+  req: HeaderReader;
 }
 
 /**
@@ -40,6 +67,12 @@ export async function logFileEvent({
       referrer,
       user_agent: userAgent,
     });
+
+    // Invalidate on-demand analytics and file stats caches so next manual view/refresh is immediate
+    await Promise.allSettled([
+      redis.del(`analytics:${fileId}`),
+      redis.del(`file_stats:${fileId}`),
+    ]);
   } catch (err) {
     // Non-blocking telemetry: never throw or break user downloads
     console.error("Telemetry event logging error:", err);

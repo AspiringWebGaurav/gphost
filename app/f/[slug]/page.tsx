@@ -12,6 +12,8 @@ import { redis } from "@/lib/redis/client";
 import { formatTimeElapsedSinceExpiry, formatExpiryTimestamp } from "@/lib/storage/expiry";
 
 import { cache } from "react";
+import { headers } from "next/headers";
+import { logFileEvent } from "@/lib/telemetry/events";
 
 export const dynamic = "force-dynamic";
 
@@ -439,6 +441,20 @@ export default async function PublicSharePage({ params }: PageProps) {
   // Direct Download Mode: If direct download is enabled and not password protected, 302-redirect immediately to /raw/[slug]
   if (share.direct_download && !share.password_hash) {
     redirect(`/raw/${slug}`);
+  }
+
+  // Log public share page view (non-blocking, skip router prefetches)
+  const reqHeaders = await headers();
+  const isPrefetch =
+    reqHeaders.get("next-router-prefetch") === "1" ||
+    reqHeaders.get("purpose") === "prefetch";
+  if (!isPrefetch) {
+    void logFileEvent({
+      fileId: file.id,
+      shareLinkId: share.id,
+      eventType: "preview",
+      req: { headers: reqHeaders },
+    });
   }
 
   // Generate initial preview URL if file is an image or PDF, preview is not disabled, and not password protected

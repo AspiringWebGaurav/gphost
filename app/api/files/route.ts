@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { scheduleOpportunisticLifecycleSweep } from "@/lib/storage/lifecycle";
 import { redis } from "@/lib/redis/client";
 import { extractFolderFromR2Key } from "@/lib/storage/folders";
+import { getBatchFileStats } from "@/lib/telemetry/stats";
 
 export const dynamic = "force-dynamic";
 
@@ -246,7 +247,13 @@ export async function GET(req: NextRequest) {
       share_links?: DbShareLink | DbShareLink[] | null;
     }
 
-    const files = ((filesRes.data as unknown as DbFileItem[]) || []).map((f) => {
+    const rawFilesList = (filesRes.data as unknown as DbFileItem[]) || [];
+    const statsMap = await getBatchFileStats(
+      adminClient,
+      rawFilesList.map((f) => f.id)
+    );
+
+    const files = rawFilesList.map((f) => {
       const rawShareLinks: DbShareLink[] = Array.isArray(f.share_links)
         ? f.share_links
         : f.share_links
@@ -271,6 +278,7 @@ export async function GET(req: NextRequest) {
       );
       const dynamicFolder = extractFolderFromR2Key(f.r2_key);
       const folder = dynamicFolder || null;
+      const fileStats = statsMap.get(f.id);
 
       return {
         id: f.id,
@@ -290,6 +298,8 @@ export async function GET(req: NextRequest) {
         folder,
         sha256: f.sha256 || null,
         is_release_locked: Boolean(f.is_release_locked),
+        view_count: fileStats?.views ?? 0,
+        download_count: fileStats?.downloads ?? 0,
       };
     });
     const totalCount = filesRes.count || 0;

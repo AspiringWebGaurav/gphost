@@ -65,46 +65,71 @@ export async function GET(
       return NextResponse.json({ error: "Access denied: not file owner" }, { status: 403 });
     }
 
-    // Check Redis cache first (60s TTL) to prevent database load
+    const refreshParam = req.nextUrl.searchParams.get("refresh");
+    const bypassCache = refreshParam === "1" || refreshParam === "true";
+
+    // Check Redis cache first (60s TTL) to prevent database load unless user manually refreshes
     const cacheKey = `analytics:${fileId}`;
-    try {
-      const cached = await redis.get<FileAnalyticsResponse>(cacheKey);
-      if (cached) {
-        return NextResponse.json(cached);
+    if (!bypassCache) {
+      try {
+        const cached = await redis.get<FileAnalyticsResponse>(cacheKey);
+        if (cached) {
+          return NextResponse.json(cached);
+        }
+      } catch {
+        // Graceful fallback if Redis is unavailable
       }
-    } catch {
-      // Graceful fallback if Redis is unavailable
     }
 
-    // Fetch recent events for this file (limit to latest 500 for lean serverless memory)
-    const { data: events, error: eventsErr } = await adminClient
-      .from("file_events")
-      .select("id, event_type, country_code, city, referrer, created_at")
-      .eq("file_id", fileId)
-      .order("created_at", { ascending: false })
-      .limit(500);
+    // Run exact event counts + share_links download_count + recent 100 events in parallel
+    // so counts remain accurate even beyond 500 events and include historical share_links claims.
+    const [dlCountRes, rawCountRes, previewCountRes, shareLinksRes, eventsRes] = await Promise.all([
+      adminClient
+        .from("file_events")
+        .select("id", { count: "exact", head: true })
+        .eq("file_id", fileId)
+        .eq("event_type", "download"),
+      adminClient
+        .from("file_events")
+        .select("id", { count: "exact", head: true })
+        .eq("file_id", fileId)
+        .eq("event_type", "raw_view"),
+      adminClient
+        .from("file_events")
+        .select("id", { count: "exact", head: true })
+        .eq("file_id", fileId)
+        .eq("event_type", "preview"),
+      adminClient
+        .from("share_links")
+        .select("download_count")
+        .eq("file_id", fileId),
+      adminClient
+        .from("file_events")
+        .select("id, event_type, country_code, city, referrer, created_at")
+        .eq("file_id", fileId)
+        .order("created_at", { ascending: false })
+        .limit(100),
+    ]);
 
-    if (eventsErr) {
-      console.error("Failed to query file events:", eventsErr);
+    if (eventsRes.error) {
+      console.error("Failed to query file events:", eventsRes.error);
       return NextResponse.json({ error: "Failed to load analytics" }, { status: 500 });
     }
 
-    const rawList = events || [];
-    let rawViews = 0;
-    let previewViews = 0;
-    let totalDownloads = 0;
+    const rawList = eventsRes.data || [];
+    const rawViews = rawCountRes.count ?? rawList.filter((ev) => ev.event_type === "raw_view").length;
+    const previewViews = previewCountRes.count ?? rawList.filter((ev) => ev.event_type === "preview").length;
+    const eventDownloads = dlCountRes.count ?? rawList.filter((ev) => ev.event_type === "download").length;
+    const shareLinksDownloadSum = (shareLinksRes.data || []).reduce(
+      (sum, row) => sum + (Number(row.download_count) || 0),
+      0
+    );
+    const totalDownloads = Math.max(eventDownloads, shareLinksDownloadSum);
 
     const countryMap = new Map<string, number>();
     const referrerMap = new Map<string, number>();
 
     for (const ev of rawList) {
-      if (ev.event_type === "download") {
-        totalDownloads++;
-      } else if (ev.event_type === "raw_view") {
-        rawViews++;
-      } else if (ev.event_type === "preview") {
-        previewViews++;
-      }
 
       const c = ev.country_code || "Unknown";
       countryMap.set(c, (countryMap.get(c) || 0) + 1);
@@ -140,11 +165,12 @@ export async function GET(
       createdAt: ev.created_at,
     }));
 
+    const totalViews = rawViews + previewViews;
     const responsePayload: FileAnalyticsResponse = {
       success: true,
       summary: {
-        totalEvents: rawList.length,
-        totalViews: rawViews + previewViews,
+        totalEvents: Math.max(rawList.length, totalViews + totalDownloads),
+        totalViews,
         totalDownloads,
         rawViews,
         previewViews,

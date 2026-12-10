@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createPresignedPreviewUrl } from "@/lib/storage/r2";
 import { getPreviewType } from "@/lib/storage/share";
@@ -205,12 +205,16 @@ interface SharePreviewRecord {
       }
     }
 
-    // Non-blocking telemetry
-    void logFileEvent({
-      fileId: file.id,
-      shareLinkId: share.id,
-      eventType: "preview",
-      req,
+    // Reliable event-based telemetry via Next.js after()
+    const targetFileId = file.id;
+    const targetShareId = share.id;
+    after(async () => {
+      await logFileEvent({
+        fileId: targetFileId,
+        shareLinkId: targetShareId,
+        eventType: "preview",
+        req,
+      });
     });
 
     const previewUrl = await createPresignedPreviewUrl(

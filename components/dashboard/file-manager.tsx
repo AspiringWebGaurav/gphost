@@ -34,6 +34,7 @@ import {
   Zap,
   Activity,
   ExternalLink,
+  Eye,
   EyeOff,
   MessageSquare,
   Lightbulb,
@@ -190,6 +191,8 @@ export interface SafeFileItem {
   sha256?: string | null;
   is_release_locked?: boolean;
   r2_key?: string | null;
+  view_count?: number;
+  download_count?: number;
 }
 
 interface FileManagerProps {
@@ -3970,9 +3973,25 @@ export function FileManager({
 
                   {/* Card Metadata */}
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-1 pb-2 border-b border-border/60 gap-2 min-w-0">
-                    <span className="font-mono font-medium text-foreground/80 shrink-0 whitespace-nowrap">
-                      {formatBytes(file.byte_size)}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-medium text-foreground/80 shrink-0 whitespace-nowrap">
+                        {formatBytes(file.byte_size)}
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-mono text-blue-600 dark:text-blue-400 shrink-0"
+                        title="Total views"
+                      >
+                        <Eye className="w-3 h-3 shrink-0" />
+                        <span>{file.view_count ?? 0}</span>
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-600 dark:text-emerald-400 shrink-0"
+                        title="Total downloads"
+                      >
+                        <Download className="w-3 h-3 shrink-0" />
+                        <span>{file.download_count ?? 0}</span>
+                      </span>
+                    </div>
                     <div className="flex items-center gap-1.5 min-w-0 shrink-0">
                       {file.is_api_upload && (
                         <span
@@ -4268,6 +4287,21 @@ export function FileManager({
                         )}
                         <span>&bull;</span>
                         <span className="font-mono">{formatBytes(file.byte_size)}</span>
+                        <span>&bull;</span>
+                        <span
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-blue-600 dark:text-blue-400 shrink-0"
+                          title="Total views"
+                        >
+                          <Eye className="w-3 h-3 shrink-0" />
+                          <span>{file.view_count ?? 0}</span>
+                        </span>
+                        <span
+                          className="inline-flex items-center gap-1 font-mono text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0"
+                          title="Total downloads"
+                        >
+                          <Download className="w-3 h-3 shrink-0" />
+                          <span>{file.download_count ?? 0}</span>
+                        </span>
                         <span>&bull;</span>
                         <div className="inline-flex items-center gap-1.5 shrink-0">
                           {file.is_api_upload && (

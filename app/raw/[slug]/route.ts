@@ -1,10 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2ObjectStream, createPresignedGetUrl } from "@/lib/storage/r2";
 import { getUnlockCookieName, verifyUnlockToken } from "@/lib/security/unlock-token";
 import { redis } from "@/lib/redis/client";
 import { isHtmlDocument } from "@/lib/storage/sanitizer";
-import { logFileEvent } from "@/lib/telemetry/events";
+import { logFileEvent, isBinaryDownloadFilename } from "@/lib/telemetry/events";
 import { formatTimeElapsedSinceExpiry, formatExpiryTimestamp } from "@/lib/storage/expiry";
 
 export const dynamic = "force-dynamic";
@@ -356,24 +356,8 @@ export async function GET(
       }
     }
 
-    // Non-blocking telemetry
-    void logFileEvent({
-      fileId: meta.fileId,
-      shareLinkId: meta.shareId,
-      eventType: "raw_view",
-      req,
-    });
-
     const isBinaryRelease =
-      meta.sanitized_name?.toLowerCase().endsWith(".exe") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".msi") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".dmg") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".appimage") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".zip") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".tar.gz") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".tgz") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".iso") ||
-      meta.sanitized_name?.toLowerCase().endsWith(".sig") ||
+      isBinaryDownloadFilename(meta.sanitized_name) ||
       slug === "gpn-app" ||
       slug === "gpn-app-sig";
 
@@ -381,12 +365,48 @@ export async function GET(
     const isHtml = isHtmlDocument(meta.sanitized_name, mime);
     const shouldStream = req.nextUrl.searchParams.get("stream") === "true";
     const forceDownload = req.nextUrl.searchParams.get("download") === "true";
+    const isRawDownload = (isBinaryRelease || forceDownload) && !isHtml && !shouldStream;
+    const range = req.headers.get("range") || undefined;
+    const isContinuationRange = Boolean(range && !/^bytes=0-/i.test(range));
+
+    // Reliable event-based telemetry via Next.js after() so serverless lambdas do not freeze before DB insert
+    if (!isContinuationRange) {
+      after(async () => {
+        await logFileEvent({
+          fileId: meta.fileId,
+          shareLinkId: meta.shareId,
+          eventType: isRawDownload ? "download" : "raw_view",
+          req,
+        });
+
+        if (isRawDownload) {
+          try {
+            const adminClient = createAdminClient();
+            const { data: shareRow } = await adminClient
+              .from("share_links")
+              .select("download_count")
+              .eq("id", meta.shareId)
+              .maybeSingle();
+            if (shareRow) {
+              await adminClient
+                .from("share_links")
+                .update({ download_count: (Number(shareRow.download_count) || 0) + 1 })
+                .eq("id", meta.shareId);
+            }
+            await Promise.allSettled([
+              redis.del(`raw:meta:${slug}`),
+              redis.del(`share:pub:${slug}`),
+            ]);
+          } catch {}
+        }
+      });
+    }
 
     // Vercel Free Hobby Quota Optimization:
     // Large binary releases & explicit downloads bypass Vercel serverless proxy streaming entirely.
     // Presigned Cloudflare R2 redirect (HTTP 307) serves downloads at full edge line-rate with 0 MB Vercel Fast Origin Transfer
     // and eliminates 30s+ of long-lived serverless Fluid Active CPU.
-    if ((isBinaryRelease || forceDownload) && !isHtml && !shouldStream) {
+    if (isRawDownload) {
       const presignedUrl = await createPresignedGetUrl(
         meta.r2_key,
         meta.sanitized_name || "download.bin",
@@ -414,7 +434,6 @@ export async function GET(
     // Fetches object directly from Cloudflare R2 on the backend and streams payload to client.
     // The browser address bar strictly stays on the custom slug link (/site/[slug] or /raw/[slug]).
     // Cloudflare R2 bucket URLs, keys, account IDs, and presigned tokens are never leaked to the public.
-    const range = req.headers.get("range") || undefined;
     const s3Res = await getR2ObjectStream(meta.r2_key, range);
 
     if (!s3Res.Body) {

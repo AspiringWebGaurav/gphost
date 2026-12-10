@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { requireApprovedUser } from "@/lib/auth/session";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { LinksTable, ShareLinkItem } from "@/components/dashboard/links-table";
+import { getBatchFileStats } from "@/lib/telemetry/stats";
 
 export const dynamic = "force-dynamic";
 
@@ -107,6 +108,14 @@ async function fetchActiveShareLinks(userId: string): Promise<{
       .then(() => {});
   }
 
+  const fileIds = activeRows
+    .map((l: RawShareLinkRow) => {
+      const file = Array.isArray(l.files) ? l.files[0] : l.files;
+      return file?.id || "";
+    })
+    .filter(Boolean);
+  const statsMap = await getBatchFileStats(adminClient, fileIds);
+
   const formattedLinks = activeRows.map((l: RawShareLinkRow) => {
     const file = Array.isArray(l.files) ? l.files[0] : l.files;
     const xurl = Array.isArray(l.xurl_mappings) ? l.xurl_mappings[0] : l.xurl_mappings;
@@ -114,6 +123,7 @@ async function fetchActiveShareLinks(userId: string): Promise<{
       file?.mime_type === "text/html" ||
       file?.sanitized_name?.toLowerCase().endsWith(".html") ||
       file?.sanitized_name?.toLowerCase().endsWith(".htm");
+    const fileStats = file?.id ? statsMap.get(file.id) : undefined;
 
     return {
       id: l.id,
@@ -123,7 +133,8 @@ async function fetchActiveShareLinks(userId: string): Promise<{
       byte_size: file?.byte_size || 0,
       mime_type: file?.mime_type,
       is_site: Boolean(isHtml),
-      download_count: l.download_count,
+      download_count: Math.max(Number(l.download_count) || 0, fileStats?.downloads || 0),
+      view_count: fileStats?.views || 0,
       max_downloads: l.max_downloads,
       is_single_use: l.is_single_use,
       is_password_protected: Boolean(l.password_hash),

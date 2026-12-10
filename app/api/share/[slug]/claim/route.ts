@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import crypto from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getAuthenticatedUser } from "@/lib/auth/session";
@@ -443,13 +443,17 @@ export async function POST(
       );
     }
 
-    // Non-blocking edge telemetry (Cloudflare country, city, referrer)
+    // Reliable event-based telemetry via Next.js after() (Cloudflare country, city, referrer)
     if (claimResult.file_id && claimResult.share_id) {
-      void logFileEvent({
-        fileId: claimResult.file_id,
-        shareLinkId: claimResult.share_id,
-        eventType: "download",
-        req,
+      const targetFileId = claimResult.file_id;
+      const targetShareId = claimResult.share_id;
+      after(async () => {
+        await logFileEvent({
+          fileId: targetFileId,
+          shareLinkId: targetShareId,
+          eventType: "download",
+          req,
+        });
       });
     }
 

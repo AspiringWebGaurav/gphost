@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { z } from "zod";
 import { authenticateRequest, markFileApiAccessed } from "@/lib/auth/api-keys";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getR2Client, R2_BUCKET_NAME, headR2Object } from "@/lib/storage/r2";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
+import { logFileEvent } from "@/lib/telemetry/events";
 
 export const dynamic = "force-dynamic";
 
@@ -47,8 +48,13 @@ export async function GET(
       return NextResponse.json({ error: "File has been purged from physical storage" }, { status: 410 });
     }
 
-    // Mark file as API-accessed
-    void markFileApiAccessed(userId, file.id);
+    // Mark file as API-accessed and log event-based download telemetry via after()
+    after(async () => {
+      await Promise.allSettled([
+        markFileApiAccessed(userId, file.id),
+        logFileEvent({ fileId: file.id, eventType: "download", req }),
+      ]);
+    });
 
     // Verify physical accessibility in Cloudflare R2
     const r2Meta = await headR2Object(file.r2_key);

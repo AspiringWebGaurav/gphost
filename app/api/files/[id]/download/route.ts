@@ -1,8 +1,9 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { z } from "zod";
 import { authenticateRequest } from "@/lib/auth/api-keys";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createPresignedGetUrl } from "@/lib/storage/r2";
+import { logFileEvent } from "@/lib/telemetry/events";
 
 import { checkOwnerDownloadRateLimit } from "@/lib/redis/ratelimit";
 
@@ -109,6 +110,9 @@ export async function GET(
             50,
             vMime
           );
+          after(async () => {
+      await logFileEvent({ fileId: file.id, eventType: "download", req });
+    });
           const shouldRedirect = req.nextUrl.searchParams.get("redirect") === "true";
           if (shouldRedirect) {
             return NextResponse.redirect(downloadUrl, { status: 302 });
@@ -136,6 +140,9 @@ export async function GET(
       50,
       file.mime_type
     );
+    after(async () => {
+      await logFileEvent({ fileId: file.id, eventType: "download", req });
+    });
 
     const shouldRedirect = req.nextUrl.searchParams.get("redirect") === "true";
     if (shouldRedirect) {

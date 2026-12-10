@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireApprovedUser } from "@/lib/auth/session";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getBatchFileStats } from "@/lib/telemetry/stats";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,8 @@ export async function GET(req: NextRequest) {
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
     const pageSize = Math.min(50, Math.max(1, parseInt(searchParams.get("pageSize") || "20", 10) || 20));
     const searchQuery = searchParams.get("q")?.trim() || "";
+    const refreshParam = searchParams.get("refresh");
+    const bypassCache = refreshParam === "1" || refreshParam === "true";
 
     const adminClient = createAdminClient();
     const nowIso = new Date().toISOString();
@@ -128,6 +131,14 @@ export async function GET(req: NextRequest) {
         .then(() => {});
     }
 
+    const fileIds = activeRows
+      .map((l: RawShareLinkRow) => {
+        const file = Array.isArray(l.files) ? l.files[0] : l.files;
+        return file?.id || "";
+      })
+      .filter(Boolean);
+    const statsMap = await getBatchFileStats(adminClient, fileIds, bypassCache);
+
     const formattedLinks = activeRows.map((l: RawShareLinkRow) => {
       const file = Array.isArray(l.files) ? l.files[0] : l.files;
       const xurl = Array.isArray(l.xurl_mappings) ? l.xurl_mappings[0] : l.xurl_mappings;
@@ -135,6 +146,7 @@ export async function GET(req: NextRequest) {
         file?.mime_type === "text/html" ||
         file?.sanitized_name?.toLowerCase().endsWith(".html") ||
         file?.sanitized_name?.toLowerCase().endsWith(".htm");
+      const fileStats = file?.id ? statsMap.get(file.id) : undefined;
 
       return {
         id: l.id,
@@ -144,7 +156,8 @@ export async function GET(req: NextRequest) {
         byte_size: file?.byte_size || 0,
         mime_type: file?.mime_type,
         is_site: Boolean(isHtml),
-        download_count: l.download_count,
+        download_count: Math.max(Number(l.download_count) || 0, fileStats?.downloads || 0),
+        view_count: fileStats?.views || 0,
         max_downloads: l.max_downloads,
         is_single_use: l.is_single_use,
         is_password_protected: Boolean(l.password_hash),
