@@ -23,7 +23,9 @@ export async function GET(req: NextRequest) {
     const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
     const pageSize = Math.min(50, Math.max(1, parseInt(searchParams.get("pageSize") || "20", 10) || 20));
     const searchQuery = searchParams.get("q")?.trim() || "";
-    const category = searchParams.get("category")?.toLowerCase() || "all";
+    const categoryRaw = searchParams.get("category")?.trim() || "all";
+    const category = categoryRaw.toLowerCase();
+    const scope = searchParams.get("scope")?.toLowerCase() || "direct";
     const sortByRaw = searchParams.get("sortBy")?.toLowerCase() || "";
     const sortBy = ["recent", "created_at", "byte_size", "sanitized_name", "expires_at"].includes(
       sortByRaw
@@ -90,12 +92,14 @@ export async function GET(req: NextRequest) {
         .eq("user_id", user.id)
         .in("status", ["ACTIVE", "EXPIRING", "EXPIRED"]);
 
-      // Search filter
+      // Search filter (global across all folders when q is non-empty)
       if (searchQuery) {
-        q = q.ilike("sanitized_name", `%${searchQuery}%`);
+        q = q.or(
+          `sanitized_name.ilike.%${searchQuery}%,filename.ilike.%${searchQuery}%,r2_key.ilike.%${searchQuery}%`
+        );
       }
 
-      // Category filter
+      // Category / folder filter
       if (category === "websites") {
         q = q.or("mime_type.eq.text/html,filename.ilike.%.html,filename.ilike.%.htm");
       } else if (category === "images") {
@@ -121,8 +125,18 @@ export async function GET(req: NextRequest) {
           "application/vnd.rar",
           "application/x-zip-compressed",
         ]);
-      } else if (category && category !== "all") {
-        q = q.or(`r2_key.ilike.${category}/%,r2_key.ilike.u/${user.id}/${category}/%`);
+      } else if (!searchQuery && scope !== "all") {
+        if (category === "all") {
+          q = q.or(
+            `r2_key.is.null,r2_key.not.like.%/%,and(r2_key.like.u/${user.id}/%,r2_key.not.like.u/${user.id}/%/%),and(r2_key.like.u/${user.id}/20__/__/%,r2_key.not.like.u/${user.id}/20__/__/%/%),and(r2_key.like.20__/__/%,r2_key.not.like.20__/__/%/%)`
+          );
+        } else {
+          q = q.or(
+            `and(r2_key.ilike.${categoryRaw}/%,r2_key.not.ilike.${categoryRaw}/%/%),and(r2_key.ilike.u/${user.id}/${categoryRaw}/%,r2_key.not.ilike.u/${user.id}/${categoryRaw}/%/%)`
+          );
+        }
+      } else if (!searchQuery && category !== "all") {
+        q = q.or(`r2_key.ilike.${categoryRaw}/%,r2_key.ilike.u/${user.id}/${categoryRaw}/%`);
       }
 
       const sortColumn = sortBy === "recent" ? "created_at" : sortBy;

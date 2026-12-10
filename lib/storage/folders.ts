@@ -14,6 +14,7 @@ import {
   getFolderDepth,
   getBreadcrumbs,
   extractFolderFromR2Key,
+  buildFolderTree,
 } from "@/lib/storage/folder-utils";
 
 
@@ -470,24 +471,7 @@ export async function listFolderContents(
  */
 export async function getFolderTree(userId: string): Promise<FolderTreeNode[]> {
   const folders = await getAllUserFolders(userId);
-  const nodeMap = new Map<string, FolderTreeNode>();
-
-  for (const f of folders) {
-    nodeMap.set(f.path, { ...f, children: [] });
-  }
-
-  const rootNodes: FolderTreeNode[] = [];
-
-  for (const f of folders) {
-    const node = nodeMap.get(f.path)!;
-    if (f.parent_path && nodeMap.has(f.parent_path)) {
-      nodeMap.get(f.parent_path)!.children.push(node);
-    } else {
-      rootNodes.push(node);
-    }
-  }
-
-  return rootNodes;
+  return buildFolderTree(folders);
 }
 
 /**

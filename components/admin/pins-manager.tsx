@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
   KeyRound,
   Plus,
@@ -15,7 +15,9 @@ import {
   ShieldAlert,
   HardDrive,
   FileBox,
+  Search,
 } from "lucide-react";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 
 export interface OnboardingPinItem {
   id: string;
@@ -31,7 +33,12 @@ export interface OnboardingPinItem {
 
 interface PinsManagerProps {
   initialPins: OnboardingPinItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
 }
+
+const PINS_PAGE_SIZE = 20;
+const PINS_CACHE_TTL_MS = 45_000;
 
 function formatQuota(bytes: number | null | undefined): string {
   if (!bytes) return "Default (5 GB)";
@@ -68,9 +75,133 @@ function getQuotaBytes(preset: string, customMb: number): number | null {
   }
 }
 
-export function PinsManager({ initialPins }: PinsManagerProps) {
+export function PinsManager({
+  initialPins,
+  initialTotalCount,
+  initialTotalPages,
+}: PinsManagerProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialPins.length;
+  const resolvedInitialPages =
+    initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / PINS_PAGE_SIZE));
+
   const [pins, setPins] = useState<OnboardingPinItem[]>(initialPins);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        pins: OnboardingPinItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    pageCacheRef.current.set("|1", {
+      pins: initialPins,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialPins, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchPinsPage = useCallback(
+    async (nextPage: number, nextQuery: string, force = false) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < PINS_CACHE_TTL_MS) {
+          setPins(cached.pins);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          setActionError(null);
+          return;
+        }
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setActionError(null);
+
+      try {
+        const params = new URLSearchParams({
+          page: nextPage.toString(),
+          pageSize: PINS_PAGE_SIZE.toString(),
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await fetch(`/api/admin/pins?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load onboarding PINs");
+        }
+
+        const nextPins: OnboardingPinItem[] = Array.isArray(data.pins) ? data.pins : [];
+        const nextTotalCount = Number(data.totalCount ?? nextPins.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          pins: nextPins,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setPins(nextPins);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch onboarding PINs:", err);
+        setActionError(err instanceof Error ? err.message : "Failed to load onboarding PINs");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchPinsPage(1, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchPinsPage]);
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchPinsPage(nextPage, searchTerm);
+    }
+  };
 
   // Form State
   const [label, setLabel] = useState("");
@@ -96,7 +227,6 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
 
   // Revoke state
   const [revokingId, setRevokingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
 
   const computeMaxFiles = (): number | null => {
     if (fileLimitPreset === "unlimited") return null;
@@ -162,7 +292,15 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
         created_at: new Date().toISOString(),
       };
 
-      setPins([newPinRecord, ...pins]);
+      pageCacheRef.current.clear();
+      const nextTotal = totalCount + 1;
+      setTotalCount(nextTotal);
+      setTotalPages(Math.max(1, Math.ceil(nextTotal / PINS_PAGE_SIZE)));
+      if (page === 1 && !searchTerm.trim()) {
+        setPins([newPinRecord, ...pins].slice(0, PINS_PAGE_SIZE));
+      } else {
+        void fetchPinsPage(1, searchTerm, true);
+      }
       setShowCreateModal(false);
 
       // Reveal plaintext PIN in modal
@@ -196,10 +334,8 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
     setActionError(null);
 
     try {
-      const res = await fetch("/api/admin/pins", {
+      const res = await fetch(`/api/admin/pins?pinId=${encodeURIComponent(pinId)}`, {
         method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin_id: pinId }),
       });
 
       const data = await res.json();
@@ -207,6 +343,7 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
         throw new Error(data.error || data.message || "Failed to revoke PIN");
       }
 
+      pageCacheRef.current.clear();
       setPins((prev) =>
         prev.map((p) => (p.id === pinId ? { ...p, is_active: false } : p))
       );
@@ -234,10 +371,20 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
       )}
 
       {/* Top Controls */}
-      <div className="flex items-center justify-between">
-        <div>
-          <span className="text-xs text-muted-foreground font-mono">
-            {pins.length} Registered {pins.length === 1 ? "PIN" : "PINs"}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 flex-1">
+          <div className="relative max-w-xs w-full">
+            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Search PINs by label..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full bg-background border border-border rounded-xl pl-9 pr-4 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-purple-500/30 transition"
+            />
+          </div>
+          <span className="text-xs text-muted-foreground font-mono shrink-0">
+            {totalCount} Registered {totalCount === 1 ? "PIN" : "PINs"}
           </span>
         </div>
         <button
@@ -245,7 +392,7 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
             setCreateError(null);
             setShowCreateModal(true);
           }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold transition shadow-sm cursor-pointer"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold transition shadow-sm cursor-pointer self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" />
           <span>Generate New PIN</span>
@@ -478,6 +625,14 @@ export function PinsManager({ initialPins }: PinsManagerProps) {
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          itemLabel="PINs"
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
       </div>
 
       {/* CREATE PIN MODAL */}

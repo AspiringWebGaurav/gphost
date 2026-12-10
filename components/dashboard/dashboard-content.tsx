@@ -89,9 +89,8 @@ export function DashboardContent({
 
   const refreshData = useCallback(async () => {
     try {
-      const res = await fetch(`/api/files?_t=${Date.now()}`, {
+      const res = await fetch("/api/files?pageSize=10&scope=all", {
         cache: "no-store",
-        headers: { "Cache-Control": "no-cache" },
       });
       if (res.ok) {
         const data = await res.json();

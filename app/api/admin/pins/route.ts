@@ -20,7 +20,7 @@ const createPinSchema = z
   })
   .strict();
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const { user: adminUser } = await requireAdminUser();
 
@@ -33,11 +33,28 @@ export async function GET() {
       );
     }
 
+    const { searchParams } = new URL(req.url);
+    const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, parseInt(searchParams.get("pageSize") || "20", 10) || 20));
+    const searchQuery = searchParams.get("q")?.trim() || "";
+
     const adminClient = createAdminClient();
-    const { data: pins, error: listError } = await adminClient
+    let query = adminClient
       .from("onboarding_pins")
-      .select("id, label, pin_salt, is_active, max_uses, times_used, expires_at, created_at")
-      .order("created_at", { ascending: false });
+      .select("id, label, pin_salt, is_active, max_uses, times_used, expires_at, created_at", {
+        count: "exact",
+      });
+
+    if (searchQuery) {
+      query = query.ilike("label", `%${searchQuery}%`);
+    }
+
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+
+    const { data: pins, count, error: listError } = await query
+      .order("created_at", { ascending: false })
+      .range(from, to);
 
     if (listError) {
       console.error("[Admin PINs API] List error:", listError);
@@ -67,10 +84,17 @@ export async function GET() {
       };
     });
 
+    const totalCount = count || 0;
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+
     return NextResponse.json(
       {
         success: true,
         pins: enrichedPins,
+        page,
+        pageSize,
+        totalCount,
+        totalPages,
       },
       {
         headers: {

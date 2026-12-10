@@ -12,8 +12,6 @@ import {
   AlertCircle,
   CheckCircle2,
   RotateCw,
-  Eye,
-  EyeOff,
   ShieldCheck,
   AlertTriangle,
   Zap,
@@ -21,52 +19,15 @@ import {
   Database,
   Clock,
 } from "lucide-react";
-
-type TestState = "untested" | "testing" | "active" | "expired" | "invalid" | "error";
-
-interface SavedVerificationData {
-  status: "connected" | "invalid_key" | "not_configured" | "cooldown" | "network_error" | "expired";
-  valid: boolean;
-  plan?: "premium_permanent" | "unlimited_api" | "free" | "pro";
-  httpStatus?: number;
-  maskedKey?: string;
-  message: string;
-  intervalDays: number;
-  testedAt: string;
-  nextCheckDueAt: string;
-  isDue: boolean;
-}
-
-const INTERVAL_OPTIONS = [
-  { value: 7, label: "1 Week (7 Days)" },
-  { value: 10, label: "10 Days" },
-  { value: 14, label: "2 Weeks (14 Days)" },
-  { value: 30, label: "1 Month (30 Days)" },
-];
-
-function formatRelativeDueDate(isoStr: string): string {
-  const diffMs = new Date(isoStr).getTime() - Date.now();
-  if (diffMs <= 0) return "Due now";
-  const days = Math.ceil(diffMs / 86400000);
-  if (days <= 0) return "Due today";
-  if (days === 1) return "In 1 day";
-  return `In ${days} days`;
-}
-
-function formatDateTime(isoStr: string): string {
-  try {
-    const d = new Date(isoStr);
-    return d.toLocaleDateString(undefined, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return isoStr;
-  }
-}
+import {
+  INTERVAL_OPTIONS,
+  formatDateTime,
+  formatRelativeDueDate,
+  type CandidateTestResult,
+  type SavedVerificationData,
+  type TestState,
+} from "./types";
+import { XurlRotateModal } from "./xurl-rotate-modal";
 
 export function XurlSettingsCard() {
   const [loadingInitial, setLoadingInitial] = useState<boolean>(true);
@@ -75,32 +36,23 @@ export function XurlSettingsCard() {
   const [rotating, setRotating] = useState<boolean>(false);
   const [updatingInterval, setUpdatingInterval] = useState<boolean>(false);
 
-  // Active key coordinates
   const [maskedKey, setMaskedKey] = useState<string>("");
   const [isConfigured, setIsConfigured] = useState<boolean>(false);
 
-  // Database-persisted test state & interval
   const [savedTest, setSavedTest] = useState<SavedVerificationData | null>(null);
   const [intervalDays, setIntervalDays] = useState<number>(7);
   const [testState, setTestState] = useState<TestState>("untested");
 
-  // Rotation drawer states
-  const [showRotateForm, setShowRotateForm] = useState<boolean>(false);
+  // Rotation modal states
+  const [showRotateModal, setShowRotateModal] = useState<boolean>(false);
   const [candidateKey, setCandidateKey] = useState<string>("");
   const [showCandidateKeyText, setShowCandidateKeyText] = useState<boolean>(false);
-  const [candidateTestResult, setCandidateTestResult] = useState<{
-    valid: boolean;
-    status: string;
-    plan?: string;
-    message?: string;
-  } | null>(null);
+  const [candidateTestResult, setCandidateTestResult] = useState<CandidateTestResult | null>(null);
 
-  // UI feedback states
   const [copiedMasked, setCopiedMasked] = useState<boolean>(false);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Load saved verification test from database / Redis on mount
   useEffect(() => {
     let isMounted = true;
     async function loadInitial() {
@@ -140,7 +92,6 @@ export function XurlSettingsCard() {
     };
   }, []);
 
-  // Live test runner: calls upstream via /api/xurl/status?fresh=1, persists to database & Redis
   const runLiveTest = useCallback(
     async (overrideInterval?: number) => {
       setTesting(true);
@@ -199,7 +150,6 @@ export function XurlSettingsCard() {
     [intervalDays]
   );
 
-  // Update check interval (e.g. 7 days or 10 days) and recalculate due date in database
   const handleIntervalChange = async (newDays: number) => {
     setIntervalDays(newDays);
     setUpdatingInterval(true);
@@ -233,7 +183,6 @@ export function XurlSettingsCard() {
     }
   };
 
-  // Dry-run live test of candidate key in rotation form
   const handleTestCandidateKey = async () => {
     if (!candidateKey.trim()) {
       setErrorBanner("Please enter an API key to test.");
@@ -264,7 +213,6 @@ export function XurlSettingsCard() {
     }
   };
 
-  // Rotate & persist key (persists to Redis, .env.local, and saves verified test to database)
   const handleRotateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!candidateKey.trim()) {
@@ -293,9 +241,8 @@ export function XurlSettingsCard() {
 
         setCandidateKey("");
         setCandidateTestResult(null);
-        setShowRotateForm(false);
+        setShowRotateModal(false);
 
-        // Fetch fresh saved status from database
         const statusRes = await fetch("/api/xurl/status", { cache: "no-store" });
         const freshData = await statusRes.json();
         if (freshData?.savedTest) {
@@ -313,8 +260,16 @@ export function XurlSettingsCard() {
     }
   };
 
+  const closeRotateModal = () => {
+    setShowRotateModal(false);
+    setCandidateKey("");
+    setCandidateTestResult(null);
+    setShowCandidateKeyText(false);
+    setErrorBanner(null);
+  };
+
   return (
-    <div className="p-4 sm:p-5 rounded-2xl bg-card border border-border/80 shadow-xs space-y-4 sm:space-y-5">
+    <div className="p-4 sm:p-5 rounded-2xl bg-card border border-border/80 shadow-xs space-y-4">
       {/* Symmetrical Card Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60 pb-3 sm:pb-4">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -327,7 +282,6 @@ export function XurlSettingsCard() {
                 XURL Shortlink Integration &amp; Key Rotation
               </h3>
 
-              {/* Dynamic Status Badge (Driven by Database-persisted verification) */}
               {loadingInitial ? (
                 <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold bg-muted text-muted-foreground border border-border flex items-center gap-1">
                   <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -360,7 +314,6 @@ export function XurlSettingsCard() {
                 </span>
               )}
 
-              {/* Database-synced badge if persisted test exists */}
               {savedTest && (
                 <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center gap-1">
                   <Database className="w-2.5 h-2.5 text-blue-500" />
@@ -398,14 +351,14 @@ export function XurlSettingsCard() {
           <button
             type="button"
             onClick={() => setSuccessBanner(null)}
-            className="text-emerald-600 dark:text-emerald-400 hover:text-foreground text-xs shrink-0"
+            className="text-emerald-600 dark:text-emerald-400 hover:text-foreground text-xs shrink-0 cursor-pointer"
           >
             ✕
           </button>
         </div>
       )}
 
-      {errorBanner && (
+      {errorBanner && !showRotateModal && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-700 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
@@ -414,7 +367,7 @@ export function XurlSettingsCard() {
           <button
             type="button"
             onClick={() => setErrorBanner(null)}
-            className="text-rose-600 dark:text-rose-400 hover:text-foreground text-xs shrink-0"
+            className="text-rose-600 dark:text-rose-400 hover:text-foreground text-xs shrink-0 cursor-pointer"
           >
             ✕
           </button>
@@ -435,7 +388,6 @@ export function XurlSettingsCard() {
             </span>
           </div>
 
-          {/* Full-width Masked Key Display Box (Zero clipping, full width) */}
           <div className="w-full flex items-center justify-between gap-2 font-mono text-xs text-foreground bg-card px-3 py-2.5 rounded-xl border border-border/80 shadow-2xs select-all min-w-0">
             <span className="truncate flex-1 font-mono tracking-tight">
               {maskedKey || "No API key configured in environment"}
@@ -444,7 +396,7 @@ export function XurlSettingsCard() {
               <button
                 type="button"
                 onClick={handleCopyMasked}
-                className="px-2 py-1 rounded-lg hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors shrink-0"
+                className="px-2 py-1 rounded-lg hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                 title="Copy masked key"
               >
                 {copiedMasked ? (
@@ -457,13 +409,12 @@ export function XurlSettingsCard() {
             )}
           </div>
 
-          {/* Action Toolbar Row */}
           <div className="flex items-center gap-2 pt-1 flex-wrap">
             <button
               type="button"
               onClick={() => runLiveTest()}
               disabled={testing}
-              className="flex-1 min-w-[130px] px-3 py-2 rounded-xl bg-card hover:bg-muted border border-border/80 text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50"
+              className="flex-1 min-w-[130px] px-3 py-2 rounded-xl bg-card hover:bg-muted border border-border/80 text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50 cursor-pointer"
               title="Test connection against xurl.eu.cc and save result in database"
             >
               <RotateCw className={`w-3.5 h-3.5 ${testing ? "animate-spin text-primary" : ""}`} />
@@ -472,19 +423,19 @@ export function XurlSettingsCard() {
             <button
               type="button"
               onClick={() => {
-                setShowRotateForm(!showRotateForm);
                 setCandidateTestResult(null);
                 setErrorBanner(null);
+                setShowRotateModal(true);
               }}
-              className="flex-1 min-w-[110px] px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-2xs"
+              className="flex-1 min-w-[110px] px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>{showRotateForm ? "Close" : "Rotate Key"}</span>
+              <span>Rotate Key</span>
             </button>
           </div>
         </div>
 
-        {/* Box 2: Plan Status & Scheduled Interval Check (Database Backed) */}
+        {/* Box 2: Plan Status & Scheduled Interval Check */}
         <div className="p-4 rounded-xl bg-muted/30 border border-border/70 flex flex-col justify-between space-y-3">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-foreground flex items-center gap-1.5">
@@ -492,7 +443,6 @@ export function XurlSettingsCard() {
               <span>Plan Status &amp; Re-Check Schedule</span>
             </span>
 
-            {/* Check Interval Selector Dropdown */}
             <div className="flex items-center gap-1.5">
               <span className="text-[11px] text-muted-foreground hidden sm:inline">Interval:</span>
               <select
@@ -511,7 +461,6 @@ export function XurlSettingsCard() {
             </div>
           </div>
 
-          {/* Dynamic Content based on database test state */}
           <div className="min-w-0">
             {testing ? (
               <div className="space-y-1.5 py-1">
@@ -564,7 +513,6 @@ export function XurlSettingsCard() {
                     : savedTest.message || "Upstream verification requires attention."}
                 </p>
 
-                {/* Schedule & Verification Metadata Rows */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-border/50 text-[11px] text-muted-foreground">
                   <div className="flex items-center gap-1.5 truncate">
                     <Database className="w-3 h-3 text-blue-500 shrink-0" />
@@ -598,14 +546,13 @@ export function XurlSettingsCard() {
             )}
           </div>
 
-          {/* Quick Trigger Button */}
           {(!savedTest || savedTest.isDue) && (
             <div className="pt-1">
               <button
                 type="button"
                 onClick={() => runLiveTest()}
                 disabled={testing}
-                className="w-full px-3 py-1.5 rounded-xl bg-card hover:bg-muted border border-border/80 text-xs font-semibold text-primary hover:text-primary/90 flex items-center justify-center gap-1.5 transition-colors shadow-2xs"
+                className="w-full px-3 py-1.5 rounded-xl bg-card hover:bg-muted border border-border/80 text-xs font-semibold text-primary hover:text-primary/90 flex items-center justify-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5 text-primary" />
                 <span>
@@ -617,131 +564,24 @@ export function XurlSettingsCard() {
         </div>
       </div>
 
-      {/* Rotation Drawer / Form */}
-      {showRotateForm && (
-        <form
-          onSubmit={handleRotateSubmit}
-          className="p-4 sm:p-5 rounded-xl bg-muted/30 border border-primary/20 space-y-3.5 transition-all"
-        >
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-1.5 text-xs sm:text-sm font-bold text-foreground">
-              <KeyRound className="w-4 h-4 text-primary" />
-              <span>Rotate XURL Account API Key</span>
-            </div>
-            <span className="text-[11px] text-muted-foreground">
-              Live test and database persistence upon saving
-            </span>
-          </div>
-
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            Enter your secret key from your{" "}
-            <a
-              href="https://xurl.eu.cc"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary hover:underline font-semibold"
-            >
-              xurl.eu.cc dashboard
-            </a>
-            . You can test it live with &ldquo;Test Key&rdquo; before saving to verify its plan tier dynamically.
-          </p>
-
-          <div className="space-y-2">
-            <div className="relative">
-              <input
-                type={showCandidateKeyText ? "text" : "password"}
-                value={candidateKey}
-                onChange={(e) => {
-                  setCandidateKey(e.target.value);
-                  setCandidateTestResult(null);
-                }}
-                placeholder="xurl_sk_live_..."
-                className="w-full px-3.5 py-2.5 pr-10 text-xs font-mono bg-card border border-border/80 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-primary/40 focus:border-primary text-foreground placeholder:text-muted-foreground shadow-2xs"
-                autoComplete="off"
-                disabled={rotating || testingCandidate}
-              />
-              <button
-                type="button"
-                onClick={() => setShowCandidateKeyText(!showCandidateKeyText)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                tabIndex={-1}
-              >
-                {showCandidateKeyText ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-
-            {/* Candidate Test Result Banner */}
-            {candidateTestResult && (
-              <div
-                className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
-                  candidateTestResult.valid
-                    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
-                    : "bg-rose-500/10 border-rose-500/25 text-rose-700 dark:text-rose-300"
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  {candidateTestResult.valid ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  ) : (
-                    <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                  )}
-                  <span>
-                    {candidateTestResult.valid
-                      ? `✨ Key Verified! Plan detected: ${candidateTestResult.plan === "premium_permanent" ? "Premium Permanent Plan" : candidateTestResult.plan || "Active"}`
-                      : candidateTestResult.message || "Key verification failed."}
-                  </span>
-                </div>
-                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-md bg-background/50 border border-current">
-                  {candidateTestResult.status}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 pt-1 flex-wrap">
-            <button
-              type="button"
-              onClick={handleTestCandidateKey}
-              disabled={testingCandidate || rotating || !candidateKey.trim()}
-              className="px-3.5 py-2 rounded-xl bg-card hover:bg-muted border border-border/80 text-xs font-semibold text-foreground flex items-center justify-center gap-1.5 transition-colors shadow-2xs disabled:opacity-50"
-            >
-              <RotateCw className={`w-3.5 h-3.5 ${testingCandidate ? "animate-spin text-primary" : ""}`} />
-              <span>{testingCandidate ? "Testing Key..." : "Test Key (Live)"}</span>
-            </button>
-
-            <button
-              type="submit"
-              disabled={rotating || testingCandidate || !candidateKey.trim()}
-              className="px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs disabled:opacity-50"
-            >
-              {rotating ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Verifying &amp; Saving...</span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Test &amp; Save Key</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowRotateForm(false);
-                setCandidateKey("");
-                setCandidateTestResult(null);
-              }}
-              disabled={rotating || testingCandidate}
-              className="px-3 py-2 rounded-xl border border-border/80 hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground transition-colors"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
+      {/* Rotate Key Modal (zero vertical page expansion) */}
+      <XurlRotateModal
+        isOpen={showRotateModal}
+        candidateKey={candidateKey}
+        onCandidateKeyChange={(val) => {
+          setCandidateKey(val);
+          setCandidateTestResult(null);
+        }}
+        showCandidateKeyText={showCandidateKeyText}
+        onToggleShowKey={() => setShowCandidateKeyText(!showCandidateKeyText)}
+        candidateTestResult={candidateTestResult}
+        testingCandidate={testingCandidate}
+        rotating={rotating}
+        errorBanner={errorBanner}
+        onTestCandidate={handleTestCandidateKey}
+        onSubmit={handleRotateSubmit}
+        onClose={closeRotateModal}
+      />
     </div>
   );
 }

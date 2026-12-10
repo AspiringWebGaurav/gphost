@@ -40,6 +40,7 @@ export type StorageEventMap = {
     r2TotalBytes: number;
     dbStorageUsedBytes: number;
     syncedAt: string;
+    changed?: boolean;
   };
 };
 

@@ -1,5 +1,12 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { deleteR2Object, listAllR2Objects, type R2ObjectSummary } from "@/lib/storage/r2";
+import {
+  abortR2MultipartUpload,
+  deleteR2Object,
+  listAllR2Objects,
+  listR2ObjectsPage,
+  type R2ObjectSummary,
+} from "@/lib/storage/r2";
+import { redis } from "@/lib/redis/client";
 
 export type R2ItemCategory = "old_binary" | "protected" | "hosted";
 
@@ -110,10 +117,13 @@ async function fetchAllActiveDbFiles(
   adminClient: ReturnType<typeof createAdminClient>
 ): Promise<DbFileRow[]> {
   const PAGE_SIZE = 1000;
+  const MAX_DB_PAGES = 25;
   const rows: DbFileRow[] = [];
   let from = 0;
+  let pageCount = 0;
 
-  while (true) {
+  while (pageCount < MAX_DB_PAGES) {
+    pageCount += 1;
     const { data, error } = await adminClient
       .from("files")
       .select("id, user_id, r2_key, sanitized_name, byte_size, status")
@@ -136,14 +146,40 @@ async function fetchAllActiveDbFiles(
   return rows;
 }
 
-/**
- * Fetches all R2 bucket objects and cross-references them with Supabase `files` metadata.
- */
-export async function listClassifiedR2Objects(): Promise<ClassifiedR2Object[]> {
-  const adminClient = createAdminClient();
-  const [r2Objects, dbRows, activeReleasesRes, protectedLinksRes] = await Promise.all([
-    listAllR2Objects(),
-    fetchAllActiveDbFiles(adminClient),
+export interface ClassifiedR2Page {
+  objects: ClassifiedR2Object[];
+  nextCursor: string | null;
+  isTruncated: boolean;
+}
+
+async function classifyR2ObjectsList(
+  adminClient: ReturnType<typeof createAdminClient>,
+  r2Objects: R2ObjectSummary[]
+): Promise<ClassifiedR2Object[]> {
+  if (r2Objects.length === 0) {
+    return [];
+  }
+
+  const normalizedKeys = Array.from(
+    new Set(r2Objects.map((o) => o.key.replace(/^\/+/, "")).filter(Boolean))
+  );
+
+  // Query only the matching DB files for this R2 batch when <= 200 keys, else full active scan
+  const dbRowsPromise =
+    normalizedKeys.length <= 200
+      ? adminClient
+          .from("files")
+          .select("id, user_id, r2_key, sanitized_name, byte_size, status")
+          .neq("status", "PURGED")
+          .in("r2_key", normalizedKeys)
+          .then(({ data, error }) => {
+            if (error) throw new Error(`Failed to query files metadata: ${error.message}`);
+            return (data || []) as DbFileRow[];
+          })
+      : fetchAllActiveDbFiles(adminClient);
+
+  const [dbRows, activeReleasesRes, protectedLinksRes] = await Promise.all([
+    dbRowsPromise,
     adminClient
       .from("app_releases")
       .select("binary_file_id, signature_file_id, binary_r2_key")
@@ -273,6 +309,36 @@ export async function listClassifiedR2Objects(): Promise<ClassifiedR2Object[]> {
 }
 
 /**
+ * Fetches a single cursor-paginated page of R2 bucket objects (default maxKeys=100)
+ * and cross-references them with Supabase `files` metadata.
+ */
+export async function listClassifiedR2ObjectsPage(options?: {
+  cursor?: string | null;
+  maxKeys?: number;
+}): Promise<ClassifiedR2Page> {
+  const adminClient = createAdminClient();
+  const page = await listR2ObjectsPage({
+    cursor: options?.cursor,
+    maxKeys: options?.maxKeys ?? 100,
+  });
+  const objects = await classifyR2ObjectsList(adminClient, page.objects);
+  return {
+    objects,
+    nextCursor: page.nextCursor,
+    isTruncated: page.isTruncated,
+  };
+}
+
+/**
+ * Fetches all R2 bucket objects and cross-references them with Supabase `files` metadata.
+ */
+export async function listClassifiedR2Objects(): Promise<ClassifiedR2Object[]> {
+  const adminClient = createAdminClient();
+  const r2Objects = await listAllR2Objects();
+  return classifyR2ObjectsList(adminClient, r2Objects);
+}
+
+/**
  * Deletes a list of R2 keys from Cloudflare R2 and purges any linked Supabase `files` rows
  * using the atomic `admin_force_delete_file` RPC for quota reclamation.
  */
@@ -304,17 +370,7 @@ export async function batchDeleteR2Keys(
     if (row.r2_key) rowByKey.set(row.r2_key, row);
   }
 
-  let sizeByKey: ReadonlyMap<string, number>;
-  if (knownSizes) {
-    sizeByKey = knownSizes;
-  } else {
-    const r2Objects = await listAllR2Objects();
-    const map = new Map<string, number>();
-    for (const obj of r2Objects) {
-      map.set(obj.key, obj.size);
-    }
-    sizeByKey = map;
-  }
+  const sizeByKey: ReadonlyMap<string, number> = knownSizes ?? new Map<string, number>();
 
   let deletedCount = 0;
   let freedBytes = 0;
@@ -356,5 +412,54 @@ export async function batchDeleteR2Keys(
     );
   }
 
+  if (deletedCount > 0) {
+    try {
+      await redis.del("admin:dashboard:stats");
+    } catch {}
+  }
+
   return { deletedCount, freedBytes, deletedKeys, errors };
+}
+
+/**
+ * Batch-aborts incomplete R2 multipart uploads so orphaned parts are reclaimed.
+ */
+export async function batchAbortR2MultipartUploads(
+  uploads: Array<{ key: string; uploadId: string }>
+): Promise<{
+  abortedCount: number;
+  errors: string[];
+}> {
+  const uniqueUploads = Array.from(
+    new Map(
+      uploads
+        .filter((u) => typeof u.key === "string" && u.key.trim() && typeof u.uploadId === "string" && u.uploadId.trim())
+        .map((u) => [`${u.key.trim()}::${u.uploadId.trim()}`, { key: u.key.trim(), uploadId: u.uploadId.trim() }])
+    ).values()
+  );
+
+  if (uniqueUploads.length === 0) {
+    return { abortedCount: 0, errors: [] };
+  }
+
+  let abortedCount = 0;
+  const errors: string[] = [];
+
+  const CONCURRENCY = 6;
+  for (let i = 0; i < uniqueUploads.length; i += CONCURRENCY) {
+    const chunk = uniqueUploads.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      chunk.map(async (u) => {
+        try {
+          await abortR2MultipartUpload(u.key, u.uploadId);
+          abortedCount += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Abort failed";
+          errors.push(`Failed to abort multipart upload ${u.key}: ${msg}`);
+        }
+      })
+    );
+  }
+
+  return { abortedCount, errors };
 }

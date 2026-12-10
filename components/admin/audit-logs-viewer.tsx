@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
   Activity,
   Filter,
   Search,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Shield,
   FileBox,
   KeyRound,
   Globe,
+  Loader2,
+  AlertTriangle,
 } from "lucide-react";
 
 export interface AuditLogItem {
@@ -28,7 +31,12 @@ export interface AuditLogItem {
 
 interface AuditLogsViewerProps {
   initialLogs: AuditLogItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
 }
+
+const ACTIVITY_PAGE_SIZE = 20;
+const ACTIVITY_CACHE_TTL_MS = 45_000;
 
 function getEventBadge(eventType: string) {
   if (eventType.startsWith("ADMIN_USER")) {
@@ -71,11 +79,122 @@ function getEventBadge(eventType: string) {
   );
 }
 
-export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
-  const [logs] = useState<AuditLogItem[]>(initialLogs);
+export function AuditLogsViewer({
+  initialLogs,
+  initialTotalCount,
+  initialTotalPages,
+}: AuditLogsViewerProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialLogs.length;
+  const resolvedInitialPages = initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / ACTIVITY_PAGE_SIZE));
+
+  const [logs, setLogs] = useState<AuditLogItem[]>(initialLogs);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+  const [knownEventTypes, setKnownEventTypes] = useState<string[]>(() =>
+    Array.from(new Set(initialLogs.map((l) => l.event_type)))
+  );
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        logs: AuditLogItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    pageCacheRef.current.set("all|1", {
+      logs: initialLogs,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialLogs, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchLogsPage = useCallback(async (nextPage: number, nextEventType: string) => {
+    const cacheKey = `${nextEventType}|${nextPage}`;
+    const cached = pageCacheRef.current.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < ACTIVITY_CACHE_TTL_MS) {
+      setLogs(cached.logs);
+      setTotalCount(cached.totalCount);
+      setTotalPages(cached.totalPages);
+      setPage(nextPage);
+      setError(null);
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const params = new URLSearchParams({
+        page: nextPage.toString(),
+        pageSize: ACTIVITY_PAGE_SIZE.toString(),
+        eventType: nextEventType,
+      });
+      const res = await fetch(`/api/admin/activity?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to load audit logs");
+      }
+
+      const nextLogs: AuditLogItem[] = Array.isArray(data.logs) ? data.logs : [];
+      const nextTotalCount = Number(data.totalCount ?? nextLogs.length);
+      const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+      pageCacheRef.current.set(cacheKey, {
+        logs: nextLogs,
+        totalCount: nextTotalCount,
+        totalPages: nextTotalPages,
+        fetchedAt: Date.now(),
+      });
+
+      setLogs(nextLogs);
+      setTotalCount(nextTotalCount);
+      setTotalPages(nextTotalPages);
+      setPage(Number(data.page ?? nextPage));
+      setKnownEventTypes((prev) =>
+        Array.from(new Set([...prev, ...nextLogs.map((l) => l.event_type)]))
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Failed to load audit logs");
+    } finally {
+      if (abortRef.current === controller) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const handleTypeFilterChange = (nextType: string) => {
+    setTypeFilter(nextType);
+    void fetchLogsPage(1, nextType);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchLogsPage(nextPage, typeFilter);
+    }
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -91,6 +210,7 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
 
   const filteredLogs = logs.filter((log) => {
     const matchesSearch =
+      !searchTerm.trim() ||
       log.event_type.toLowerCase().includes(searchTerm.toLowerCase()) ||
       log.actor_email.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (log.resource_id && log.resource_id.includes(searchTerm));
@@ -98,7 +218,7 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
     return matchesSearch && matchesType;
   });
 
-  const eventTypes = Array.from(new Set(logs.map((l) => l.event_type)));
+  const eventTypes = knownEventTypes;
 
   return (
     <div className="space-y-6">
@@ -119,7 +239,7 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
           <Filter className="w-3.5 h-3.5 text-muted-foreground" />
           <select
             value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
+            onChange={(e) => handleTypeFilterChange(e.target.value)}
             className="bg-transparent border-none text-xs text-foreground focus:outline-none cursor-pointer"
           >
             <option value="all" className="bg-popover text-popover-foreground">All Event Types</option>
@@ -131,6 +251,13 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
           </select>
         </div>
       </div>
+
+      {error && (
+        <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-500 flex items-center gap-2 text-xs">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Logs Table */}
       <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
@@ -147,7 +274,16 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 text-foreground">
-              {filteredLogs.length === 0 ? (
+              {loading && filteredLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="text-center py-10 text-muted-foreground">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Loading audit logs...
+                    </span>
+                  </td>
+                </tr>
+              ) : filteredLogs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="text-center py-10 text-muted-foreground">
                     No audit records matching criteria.
@@ -231,6 +367,35 @@ export function AuditLogsViewer({ initialLogs }: AuditLogsViewerProps) {
               )}
             </tbody>
           </table>
+        </div>
+        <div className="border-t border-border px-4 py-3 flex items-center justify-between text-xs bg-muted/20 text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <span>
+              Page <span className="font-semibold text-foreground">{page}</span> of{" "}
+              <span className="font-semibold text-foreground">{totalPages}</span> ({totalCount} logs)
+            </span>
+            {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-primary" />}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={page <= 1 || loading}
+              onClick={() => handlePageChange(page - 1)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Previous</span>
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages || loading}
+              onClick={() => handlePageChange(page + 1)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
     </div>

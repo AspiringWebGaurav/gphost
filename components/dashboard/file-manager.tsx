@@ -381,6 +381,13 @@ function formatExpiry(expiresAt: string | null, baseTime?: number): string {
   return formatTimeRemaining(expiresAt, baseTime);
 }
 
+const FILES_PAGE_SIZE = 20;
+const CLIENT_CACHE_TTL_MS = 45_000;
+
+function getPageCacheKey(p: number, q: string, cat: string, sort: string, order: string): string {
+  return `${cat}|${q}|${sort}|${order}|${p}`;
+}
+
 export function FileManager({
   initialFiles,
   initialTotalCount,
@@ -396,10 +403,19 @@ export function FileManager({
   const initialCustomFoldersRef = useRef(initialCustomFolders);
   const initialFilesRef = useRef(initialFiles);
 
-  // Master pool storing all known files in local memory across all folders and navigations
-  const masterFilesMapRef = useRef<Map<string, SafeFileItem>>(
-    new Map(initialFiles.map((f) => [f.id, f]))
-  );
+  // Per-page client cache (45s TTL, invalidated on mutations and Realtime events)
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        files: SafeFileItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const folderDataCacheRef = useRef<
     Map<
       string,
@@ -408,6 +424,7 @@ export function FileManager({
         breadcrumbs: { name: string; path: string }[];
         totalSubfolders: number;
         totalFiles: number;
+        fetchedAt: number;
       }
     >
   >(new Map());
@@ -424,6 +441,12 @@ export function FileManager({
   // Sort State: Deterministic SSR default ("recent"), restored after hydration
   const [sortBy, setSortBy] = useState<FileSortOption>("recent");
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
+  const sortByRef = useRef(sortBy);
+  const sortOrderRef = useRef(sortOrder);
+  useEffect(() => {
+    sortByRef.current = sortBy;
+    sortOrderRef.current = sortOrder;
+  }, [sortBy, sortOrder]);
 
   // Files state initialized with automatic recency sort
   const [files, setFiles] = useState<SafeFileItem[]>(() =>
@@ -530,17 +553,18 @@ export function FileManager({
     }
   }, [initialCustomFolders, files]);
 
-  // Keep master pool, files, totalCount, and totalPages in sync when Server Component re-renders
+  // Keep files, totalCount, totalPages, and page-1 cache in sync when Server Component re-renders
   useEffect(() => {
-    if (initialFiles && initialFiles.length > 0) {
-      for (const f of initialFiles) {
-        masterFilesMapRef.current.set(f.id, f);
-      }
-      setFiles(sortFiles(Array.from(masterFilesMapRef.current.values()), sortBy, sortOrder));
-      setTotalCount(initialTotalCount);
-      setTotalPages(initialTotalPages);
-    }
-  }, [initialFiles, initialTotalCount, initialTotalPages, sortBy, sortOrder]);
+    pageCacheRef.current.set(getPageCacheKey(1, "", "all", "recent", "desc"), {
+      files: initialFiles,
+      totalCount: initialTotalCount,
+      totalPages: initialTotalPages,
+      fetchedAt: Date.now(),
+    });
+    setFiles(sortFiles(initialFiles, sortByRef.current, sortOrderRef.current));
+    setTotalCount(initialTotalCount);
+    setTotalPages(initialTotalPages);
+  }, [initialFiles, initialTotalCount, initialTotalPages]);
 
   // Real-time live dynamic update tracking
   const [highlightedIds, setHighlightedIds] = useState<Set<string>>(new Set());
@@ -632,6 +656,16 @@ export function FileManager({
 
   // Hierarchical Folder Management State
   const [folderTree, setFolderTree] = useState<FolderTreeNode[]>(initialFolderTree);
+  const folderTreeRef = useRef<FolderTreeNode[]>(initialFolderTree);
+  const pageRef = useRef(page);
+  const searchQueryRef = useRef(searchQuery);
+  const categoryRef = useRef(category);
+  useEffect(() => {
+    folderTreeRef.current = folderTree;
+    pageRef.current = page;
+    searchQueryRef.current = searchQuery;
+    categoryRef.current = category;
+  }, [folderTree, page, searchQuery, category]);
   const [currentFolderData, setCurrentFolderData] = useState<{
     subfolders: FolderItem[];
     breadcrumbs: { name: string; path: string }[];
@@ -1013,7 +1047,7 @@ export function FileManager({
     }
   };
 
-  // Fetch paginated files with server-side query (ultra-fresh, merges into local memory)
+  // Fetch paginated files with server-side query and 45s per-page client cache
   const fetchFiles = useCallback(
     async (
       p: number,
@@ -1021,10 +1055,26 @@ export function FileManager({
       cat: string,
       sort: string,
       order: string,
-      isBackgroundSync = false
+      isBackgroundSync = false,
+      forceRefresh = false
     ) => {
-      // Never block UI with loading spinner if we already have files in local memory
-      if (!isBackgroundSync && masterFilesMapRef.current.size === 0) {
+      const cacheKey = getPageCacheKey(p, q, cat, sort, order);
+      if (!forceRefresh) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < CLIENT_CACHE_TTL_MS) {
+          setFiles(sortFiles(cached.files, sort as FileSortOption, order as "desc" | "asc"));
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(p);
+          return;
+        }
+      }
+
+      fetchAbortRef.current?.abort();
+      const controller = new AbortController();
+      fetchAbortRef.current = controller;
+
+      if (!isBackgroundSync) {
         setLoading(true);
       } else {
         setIsRevalidating(true);
@@ -1033,37 +1083,39 @@ export function FileManager({
       try {
         const params = new URLSearchParams({
           page: p.toString(),
-          pageSize: "50",
+          pageSize: FILES_PAGE_SIZE.toString(),
           q,
           category: cat,
           sortBy: sort,
           sortOrder: order,
-          _t: Date.now().toString(),
         });
         const res = await fetch(`/api/files?${params.toString()}`, {
-          cache: "no-store",
-          headers: {
-            "Cache-Control": "no-cache",
-          },
+          signal: controller.signal,
         });
         if (res.ok) {
           const data = await res.json();
-          if (Array.isArray(data.files)) {
-            for (const f of data.files) {
-              masterFilesMapRef.current.set(f.id, f);
-            }
-            const allFiles = Array.from(masterFilesMapRef.current.values());
-            setFiles(sortFiles(allFiles, sort as FileSortOption, order as "desc" | "asc"));
-          }
+          const nextFiles = Array.isArray(data.files) ? (data.files as SafeFileItem[]) : [];
+          pageCacheRef.current.set(cacheKey, {
+            files: nextFiles,
+            totalCount: data.totalCount,
+            totalPages: data.totalPages,
+            fetchedAt: Date.now(),
+          });
+          setFiles(sortFiles(nextFiles, sort as FileSortOption, order as "desc" | "asc"));
           setTotalCount(data.totalCount);
           setTotalPages(data.totalPages);
           setPage(data.page);
         }
       } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
         console.error("Failed to fetch files:", err);
       } finally {
-        setLoading(false);
-        setIsRevalidating(false);
+        if (fetchAbortRef.current === controller) {
+          setLoading(false);
+          setIsRevalidating(false);
+        }
       }
     },
     []
@@ -1072,13 +1124,26 @@ export function FileManager({
   // Hierarchical Folder Fetchers
   const fetchFolderTree = useCallback(async () => {
     try {
-      const res = await authFetch(`/api/v1/folders?tree=true&_t=${Date.now()}`, {
-        cache: "no-store",
-      });
+      const res = await authFetch("/api/v1/folders?tree=true");
       if (res.ok) {
         const data = await res.json();
         if (data.tree) {
           setFolderTree(data.tree);
+          const extractTreePaths = (nodes: FolderTreeNode[]): string[] => {
+            const paths: string[] = [];
+            for (const node of nodes) {
+              if (node.path) paths.push(node.path);
+              if (node.children && node.children.length > 0) {
+                paths.push(...extractTreePaths(node.children));
+              }
+            }
+            return paths;
+          };
+          const serverPaths = extractTreePaths(data.tree);
+          setCustomFolders(serverPaths);
+          try {
+            localStorage.setItem("gphost_custom_folders", JSON.stringify(serverPaths));
+          } catch {}
         }
       }
     } catch (err) {
@@ -1086,7 +1151,15 @@ export function FileManager({
     }
   }, []);
 
-  const fetchFolderContents = useCallback(async (path: string) => {
+  const fetchFolderContents = useCallback(async (path: string, forceRefresh = false) => {
+    if (!forceRefresh) {
+      const cached = folderDataCacheRef.current.get(path);
+      if (cached && Date.now() - cached.fetchedAt < CLIENT_CACHE_TTL_MS) {
+        setCurrentFolderData(cached);
+        return;
+      }
+    }
+
     const isSystemCategory = [
       "all",
       "websites",
@@ -1097,13 +1170,11 @@ export function FileManager({
     ].includes(path);
 
     const endpoint = isSystemCategory
-      ? `/api/v1/folders?_t=${Date.now()}`
-      : `/api/v1/folders?path=${encodeURIComponent(path)}&_t=${Date.now()}`;
+      ? "/api/v1/folders"
+      : `/api/v1/folders?path=${encodeURIComponent(path)}`;
 
     try {
-      const res = await authFetch(endpoint, {
-        cache: "no-store",
-      });
+      const res = await authFetch(endpoint);
       if (res.ok) {
         const data = await res.json();
         const folderData = {
@@ -1113,6 +1184,7 @@ export function FileManager({
             (isSystemCategory ? [{ name: "Storage", path: "" }] : getBreadcrumbs(path)),
           totalSubfolders: data.totalSubfolders || 0,
           totalFiles: data.totalFiles || 0,
+          fetchedAt: Date.now(),
         };
         folderDataCacheRef.current.set(path, folderData);
         setCurrentFolderData(folderData);
@@ -1182,54 +1254,40 @@ export function FileManager({
       const immediateCrumbs =
         cleanPath === "all" ? [{ name: "Storage", path: "" }] : getBreadcrumbs(cleanPath);
 
-      // 3. Instant optimistic folder data from local cache or local state (0ms)
+      // 3. Instant optimistic folder data from local cache or folderTree in local memory (0ms)
       const cached = folderDataCacheRef.current.get(cleanPath);
-      if (cached) {
+      if (cached && Date.now() - cached.fetchedAt < CLIENT_CACHE_TTL_MS) {
         setCurrentFolderData(cached);
       } else {
-        // Build immediate optimistic subfolders from known files & tree in local memory
-        const optimisticSubfolders: FolderItem[] = [];
-        if (cleanPath === "all") {
-          const rootSet = new Set<string>();
-          for (const f of masterFilesMapRef.current.values()) {
-            if (f.folder) {
-              const top = f.folder.split("/")[0];
-              if (top) rootSet.add(top);
+        const findNode = (nodes: FolderTreeNode[], target: string): FolderTreeNode | null => {
+          for (const node of nodes) {
+            if (node.path === target) return node;
+            if (node.children?.length) {
+              const found = findNode(node.children, target);
+              if (found) return found;
             }
           }
-          for (const r of Array.from(rootSet)) {
-            if (!deletedFolderPathsRef.current.has(r)) {
-              optimisticSubfolders.push({
-                id: r,
-                name: getFolderNameFromPath(r),
-                path: r,
-                parent_path: null,
-                depth: 1,
-              });
-            }
-          }
-        } else {
-          const subSet = new Set<string>();
-          const prefix = `${cleanPath}/`;
-          for (const f of masterFilesMapRef.current.values()) {
-            if (f.folder && f.folder.startsWith(prefix)) {
-              const rest = f.folder.slice(prefix.length);
-              const segment = rest.split("/")[0];
-              if (segment) subSet.add(`${cleanPath}/${segment}`);
-            }
-          }
-          for (const s of Array.from(subSet)) {
-            if (!deletedFolderPathsRef.current.has(s)) {
-              optimisticSubfolders.push({
-                id: s,
-                name: getFolderNameFromPath(s),
-                path: s,
-                parent_path: cleanPath,
-                depth: getFolderDepth(s),
-              });
-            }
-          }
-        }
+          return null;
+        };
+
+        const childNodes =
+          cleanPath === "all"
+            ? folderTreeRef.current
+            : findNode(folderTreeRef.current, cleanPath)?.children || [];
+
+        const optimisticSubfolders: FolderItem[] = childNodes
+          .filter((node) => !deletedFolderPathsRef.current.has(node.path))
+          .map((node) => ({
+            id: node.id || node.path,
+            name: node.name || getFolderNameFromPath(node.path),
+            path: node.path,
+            parent_path: node.parent_path ?? (cleanPath === "all" ? null : cleanPath),
+            depth: node.depth ?? getFolderDepth(node.path),
+            is_immutable: node.is_immutable,
+            isImmutable: node.isImmutable,
+            purpose: node.purpose,
+            description: node.description,
+          }));
 
         setCurrentFolderData({
           subfolders: optimisticSubfolders,
@@ -1241,9 +1299,16 @@ export function FileManager({
 
       // 4. Silent non-blocking background sync (never flashes spinner)
       void fetchFolderContents(cleanPath);
-      void fetchFiles(1, searchQuery, cleanPath, sortBy, sortOrder, true);
+      void fetchFiles(
+        1,
+        searchQueryRef.current,
+        cleanPath,
+        sortByRef.current,
+        sortOrderRef.current,
+        true
+      );
     },
-    [fetchFolderContents, fetchFiles, searchQuery, sortBy, sortOrder]
+    [fetchFolderContents, fetchFiles]
   );
 
   const handleNavBack = useCallback(() => {
@@ -1358,7 +1423,7 @@ export function FileManager({
                 next = [safe, ...prev];
                 setTotalCount((c) => c + 1);
               }
-              return sortFiles(next, sortBy, sortOrder);
+              return sortFiles(next, sortByRef.current, sortOrderRef.current);
             });
             setHighlightedIds((prev) => new Set(prev).add(safe.id));
             setTimeout(() => {
@@ -1374,13 +1439,14 @@ export function FileManager({
         console.warn("Failed to enrich file live:", err);
       }
     },
-    [sortBy, sortOrder]
+    []
   );
 
   // Google Drive-style Pure Push Real-Time Dynamic Engine (Zero Polling)
   useEffect(() => {
     // 1. Subscribe to typed StorageEventBus (local window, cross-tab BroadcastChannel, and StorageProvider WebSocket relay)
     const unsubLifecycle = storageEvents.on("file:lifecycle", (payload) => {
+      pageCacheRef.current.clear();
       if (payload.action === "deleted") {
         setFiles((prev) => prev.filter((f) => f.id !== payload.fileId));
         setTotalCount((c) => Math.max(0, c - 1));
@@ -1420,7 +1486,7 @@ export function FileManager({
               nextList = [incoming, ...prev];
               setTotalCount((c) => c + 1);
             }
-            return sortFiles(nextList, sortBy, sortOrder);
+            return sortFiles(nextList, sortByRef.current, sortOrderRef.current);
           });
 
           setHighlightedIds((prev) => new Set(prev).add(incoming.id));
@@ -1447,6 +1513,7 @@ export function FileManager({
     const unsubShare = storageEvents.on("share:lifecycle", (payload) => {
       const fileId = (payload.shareLink?.file_id || payload.oldShareLink?.file_id) as string;
       if (!fileId) return;
+      pageCacheRef.current.clear();
 
       if (
         payload.action === "created" ||
@@ -1495,13 +1562,14 @@ export function FileManager({
             new?: Record<string, unknown>;
             old?: Record<string, unknown>;
           }) => {
+            pageCacheRef.current.clear();
             if (payload.eventType === "INSERT" && payload.new) {
               const incoming = mapDbToFileItem(payload.new as Record<string, unknown>);
               setFiles((prev) => {
                 if (prev.some((f) => f.id === incoming.id)) return prev;
                 const nextList = [incoming, ...prev];
                 setTotalCount((c) => c + 1);
-                return sortFiles(nextList, sortBy, sortOrder);
+                return sortFiles(nextList, sortByRef.current, sortOrderRef.current);
               });
               setHighlightedIds((prev) => new Set(prev).add(incoming.id));
               setTimeout(() => {
@@ -1526,7 +1594,7 @@ export function FileManager({
                   ...incoming,
                   share_slug: incoming.share_slug || nextList[idx].share_slug,
                 };
-                return sortFiles(nextList, sortBy, sortOrder);
+                return sortFiles(nextList, sortByRef.current, sortOrderRef.current);
               });
             } else if (payload.eventType === "DELETE" && payload.old) {
               const oldId = payload.old.id as string;
@@ -1542,41 +1610,69 @@ export function FileManager({
         .subscribe();
     }
 
-    // 4. Listen to global navbar screen refresh trigger
+    // 4. Listen to global navbar screen refresh trigger & R2 sync reconciliation
     const unsubScreenRefresh = storageEvents.on("screen:refresh", () => {
-      void fetchFiles(page, searchQuery, category, sortBy, sortOrder);
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
+      void fetchFiles(
+        pageRef.current,
+        searchQueryRef.current,
+        categoryRef.current,
+        sortByRef.current,
+        sortOrderRef.current,
+        false,
+        true
+      );
       void fetchFolderTree();
-      void fetchFolderContents(category);
+      void fetchFolderContents(categoryRef.current, true);
       setLastLiveAction({
         message: "Screen refreshed live",
         timestamp: Date.now(),
       });
     });
 
+    const unsubR2Reconciled = storageEvents.on("r2:reconciled", (payload) => {
+      if (payload?.changed === false) return;
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
+      void fetchFiles(
+        pageRef.current,
+        searchQueryRef.current,
+        categoryRef.current,
+        sortByRef.current,
+        sortOrderRef.current,
+        false,
+        true
+      );
+      void fetchFolderTree();
+      void fetchFolderContents(categoryRef.current, true);
+    });
+
     return () => {
       unsubLifecycle();
       unsubShare();
       unsubScreenRefresh();
+      unsubR2Reconciled();
       if (directChannel) {
         supabase.removeChannel(directChannel);
       }
     };
-  }, [currentUserId, sortBy, sortOrder, fetchSingleFileEnrich, fetchFiles, page, searchQuery, category, fetchFolderTree, fetchFolderContents]);
+  }, [currentUserId, fetchSingleFileEnrich, fetchFiles, fetchFolderTree, fetchFolderContents]);
 
   // Skip redundant initial fetch on mount (page 1 and folders are already server-rendered)
   const isInitialMount = useRef(true);
 
-  // Trigger search on query change with debounce
+  // Trigger search/sort on query or sort change with debounce (decoupled from category to avoid duplicate folder-click fetches)
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;
       return;
     }
     const handler = setTimeout(() => {
-      void fetchFiles(1, searchQuery, category, sortBy, sortOrder, true);
+      void fetchFiles(1, searchQuery, categoryRef.current, sortBy, sortOrder, true);
     }, 250);
     return () => clearTimeout(handler);
-  }, [searchQuery, sortBy, sortOrder, category, fetchFiles]);
+  }, [searchQuery, sortBy, sortOrder, fetchFiles]);
 
   const handlePageChange = (newPage: number) => {
     if (newPage >= 1 && newPage <= totalPages) {
@@ -1599,9 +1695,9 @@ export function FileManager({
       if (res.ok) {
         setSelectedFileForDelete(null);
         setDeleteError(null);
-        // Optimistically remove immediately from local master pool and state
-        masterFilesMapRef.current.delete(targetFile.id);
-        setFiles(Array.from(masterFilesMapRef.current.values()));
+        // Optimistically remove immediately from local state and invalidate page cache
+        pageCacheRef.current.clear();
+        setFiles((prev) => prev.filter((f) => f.id !== targetFile.id));
         setTotalCount((c) => Math.max(0, c - 1));
         setLastLiveAction({
           message: `Deleted "${targetFile.sanitized_name}"`,
@@ -1752,11 +1848,7 @@ export function FileManager({
       setFiles((prev) =>
         prev.filter((f) => !deletedFolderList.some((df) => f.folder === df || f.folder?.startsWith(`${df}/`)))
       );
-      for (const [id, f] of masterFilesMapRef.current.entries()) {
-        if (deletedFolderList.some((df) => f.folder === df || (f.folder && f.folder.startsWith(`${df}/`)))) {
-          masterFilesMapRef.current.delete(id);
-        }
-      }
+      pageCacheRef.current.clear();
       for (const key of folderDataCacheRef.current.keys()) {
         if (deletedFolderList.some((df) => key === df || key.startsWith(`${df}/`))) {
           folderDataCacheRef.current.delete(key);
@@ -1812,6 +1904,7 @@ export function FileManager({
       setFiles((prev) => prev.filter((f) => !deletedSet.has(f.id)));
       setTotalCount((c) => Math.max(0, c - deletedIds.length));
       setSelectedFileIds(new Set());
+      pageCacheRef.current.clear();
     }
 
     if (deletedFolderList.length > 0 || deletedIds.length > 0) {
@@ -1827,7 +1920,7 @@ export function FileManager({
         timestamp: Date.now(),
       });
       void fetchFolderTree();
-      void fetchFolderContents(category);
+      void fetchFolderContents(category, true);
     }
 
     setIsBulkDeleting(false);
@@ -1858,6 +1951,8 @@ export function FileManager({
     }
 
     if (movedIds.length > 0) {
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
       const movedSet = new Set(movedIds);
       setFiles((prev) =>
         prev.map((f) => (movedSet.has(f.id) ? { ...f, folder: cleanFolder } : f))
@@ -1930,10 +2025,12 @@ export function FileManager({
       });
 
       // Keep loader lock active until folder tree and UI are refreshed
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
       await Promise.all([
         fetchFolderTree(),
-        fetchFolderContents(category),
-        fetchFiles(page, searchQuery, category, sortBy, sortOrder),
+        fetchFolderContents(category, true),
+        fetchFiles(page, searchQuery, category, sortBy, sortOrder, false, true),
       ]);
 
       setShowNewFolderModal(false);
@@ -2012,8 +2109,10 @@ export function FileManager({
 
       setFolderToRename(null);
       setRenameFolderNameInput("");
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
       void fetchFolderTree();
-      void fetchFolderContents(category === oldPath ? newPath : category);
+      void fetchFolderContents(category === oldPath ? newPath : category, true);
       setLastLiveAction({
         message: `Folder renamed to '${newName}'`,
         timestamp: Date.now(),
@@ -2077,11 +2176,7 @@ export function FileManager({
         )
       );
 
-      for (const [id, f] of masterFilesMapRef.current.entries()) {
-        if (f.folder === deletedPath || (f.folder && f.folder.startsWith(`${deletedPath}/`))) {
-          masterFilesMapRef.current.delete(id);
-        }
-      }
+      pageCacheRef.current.clear();
 
       for (const key of folderDataCacheRef.current.keys()) {
         if (key === deletedPath || key.startsWith(`${deletedPath}/`)) {
@@ -2117,8 +2212,8 @@ export function FileManager({
 
       setFolderToDelete(null);
       void fetchFolderTree();
-      void fetchFolderContents(category === deletedPath ? "all" : category);
-      void fetchFiles(page, searchQuery, category === deletedPath ? "all" : category, sortBy, sortOrder);
+      void fetchFolderContents(category === deletedPath ? "all" : category, true);
+      void fetchFiles(page, searchQuery, category === deletedPath ? "all" : category, sortBy, sortOrder, false, true);
       router.refresh();
       setLastLiveAction({
         message: `Folder '${deletedPath}' deleted`,
@@ -2185,8 +2280,10 @@ export function FileManager({
 
       setFolderToMove(null);
       setFolderMoveTarget("");
+      pageCacheRef.current.clear();
+      folderDataCacheRef.current.clear();
       void fetchFolderTree();
-      void fetchFolderContents(category === oldPath ? newPath : category);
+      void fetchFolderContents(category === oldPath ? newPath : category, true);
       setLastLiveAction({
         message: `Folder moved to '${newPath}'`,
         timestamp: Date.now(),
@@ -6229,7 +6326,10 @@ export function FileManager({
       <HtmlHostModal
         isOpen={showHtmlHostModal}
         onClose={() => setShowHtmlHostModal(false)}
-        onSuccess={() => void fetchFiles(page, searchQuery, category, sortBy, sortOrder)}
+        onSuccess={() => {
+          pageCacheRef.current.clear();
+          void fetchFiles(page, searchQuery, category, sortBy, sortOrder, false, true);
+        }}
         canCreatePermanent={isPremium}
       />
 

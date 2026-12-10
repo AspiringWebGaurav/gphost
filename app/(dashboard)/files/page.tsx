@@ -2,8 +2,8 @@ import { redirect } from "next/navigation";
 import { requireApprovedUser } from "@/lib/auth/session";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getApiManagedFileIds } from "@/lib/auth/api-keys";
-import { extractFolderFromR2Key } from "@/lib/storage/folder-utils";
-import { getAllUserFolders, getFolderTree } from "@/lib/storage/folders";
+import { extractFolderFromR2Key, buildFolderTree } from "@/lib/storage/folder-utils";
+import { getAllUserFolders } from "@/lib/storage/folders";
 import { FileManager, SafeFileItem } from "@/components/dashboard/file-manager";
 
 export const dynamic = "force-dynamic";
@@ -29,14 +29,17 @@ export default async function FilesPage() {
     profile.quota_bytes === -1 ||
     profile.quota_bytes > 5368709120;
   const adminClient = createAdminClient();
-  const [apiManagedFileIds, userFolders, initialFolderTree] = await Promise.all([
+  const [apiManagedFileIds, userFolders] = await Promise.all([
     getApiManagedFileIds(user.id),
     getAllUserFolders(user.id).catch(() => []),
-    getFolderTree(user.id).catch(() => []),
   ]);
+  const initialFolderTree = buildFolderTree(userFolders);
   const initialCustomFolders = userFolders.map((f) => f.path);
 
-  // Initial Server-Side Query (Page 1, pageSize 20) with schema fallback
+  const PAGE_SIZE = 20;
+  const rootR2KeyOrFilter = `r2_key.is.null,r2_key.not.like.%/%,and(r2_key.like.u/${user.id}/%,r2_key.not.like.u/${user.id}/%/%),and(r2_key.like.u/${user.id}/20__/__/%,r2_key.not.like.u/${user.id}/20__/__/%/%),and(r2_key.like.20__/__/%,r2_key.not.like.20__/__/%/%)`;
+
+  // Initial Server-Side Query (Page 1, pageSize 20, root-level files only) with schema fallback
   // STRICT PRIVACY: r2_key is used server-side only to extract folder prefix and never passed to client
   let initialFilesRaw: Array<Record<string, unknown>> | null = null;
   let count: number | null = 0;
@@ -59,8 +62,9 @@ export default async function FilesPage() {
     )
     .eq("user_id", user.id)
     .in("status", ["ACTIVE", "EXPIRING", "EXPIRED"])
+    .or(rootR2KeyOrFilter)
     .order("created_at", { ascending: false })
-    .range(0, 99);
+    .range(0, PAGE_SIZE - 1);
 
   if (primaryRes.error && (primaryRes.error.code === "42703" || primaryRes.error.message?.includes("column"))) {
     const fallbackRes = await adminClient
@@ -81,8 +85,9 @@ export default async function FilesPage() {
       )
       .eq("user_id", user.id)
       .in("status", ["ACTIVE", "EXPIRING", "EXPIRED"])
+      .or(rootR2KeyOrFilter)
       .order("created_at", { ascending: false })
-      .range(0, 99);
+      .range(0, PAGE_SIZE - 1);
     initialFilesRaw = fallbackRes.data;
     count = fallbackRes.count;
   } else {
@@ -163,7 +168,7 @@ export default async function FilesPage() {
   });
 
   const totalCount = count || 0;
-  const totalPages = Math.ceil(totalCount / 20);
+  const totalPages = Math.ceil(totalCount / PAGE_SIZE);
 
   return (
     <div className="space-y-3 sm:space-y-6 max-w-6xl w-full mx-auto">

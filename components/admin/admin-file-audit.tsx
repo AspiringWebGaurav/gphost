@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
   Search,
   Filter,
@@ -16,6 +16,8 @@ import {
   Archive,
   Film,
   Music,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 export interface AdminFileItem {
@@ -32,7 +34,12 @@ export interface AdminFileItem {
 
 interface AdminFileAuditProps {
   initialFiles: AdminFileItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
 }
+
+const ADMIN_FILES_PAGE_SIZE = 20;
+const ADMIN_FILES_CACHE_TTL_MS = 45_000;
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -51,8 +58,19 @@ function getFileIcon(mime: string) {
   return <FileText className="w-4 h-4 text-neutral-400" />;
 }
 
-export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
+export function AdminFileAudit({
+  initialFiles,
+  initialTotalCount,
+  initialTotalPages,
+}: AdminFileAuditProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialFiles.length;
+  const resolvedInitialPages = initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / ADMIN_FILES_PAGE_SIZE));
+
   const [files, setFiles] = useState<AdminFileItem[]>(initialFiles);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
 
@@ -62,13 +80,140 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const filteredFiles = files.filter((f) => {
-    const matchesSearch =
-      f.sanitized_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      f.owner_email.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesStatus = statusFilter === "all" || f.status === statusFilter;
-    return matchesSearch && matchesStatus;
-  });
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        files: AdminFileItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const statusFilterRef = useRef(statusFilter);
+  useEffect(() => {
+    statusFilterRef.current = statusFilter;
+  }, [statusFilter]);
+
+  useEffect(() => {
+    pageCacheRef.current.set("all||1", {
+      files: initialFiles,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialFiles, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchFilesPage = useCallback(
+    async (nextPage: number, nextStatus: string, nextQuery: string, force = false) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${nextStatus}|${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < ADMIN_FILES_CACHE_TTL_MS) {
+          setFiles(cached.files);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          setActionError(null);
+          return;
+        }
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setActionError(null);
+
+      try {
+        const params = new URLSearchParams({
+          page: nextPage.toString(),
+          pageSize: ADMIN_FILES_PAGE_SIZE.toString(),
+          status: nextStatus,
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await fetch(`/api/admin/files?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to fetch files");
+        }
+
+        const mapped: AdminFileItem[] = Array.isArray(data.files)
+          ? data.files.map((f: Record<string, unknown>) => ({
+              id: String(f.id),
+              sanitized_name: String(f.sanitized_name || f.filename || ""),
+              byte_size: Number(f.byte_size || 0),
+              mime_type: String(f.mime_type || "application/octet-stream"),
+              status: String(f.status || "ACTIVE"),
+              created_at: String(f.created_at || ""),
+              expires_at: f.expires_at ? String(f.expires_at) : null,
+              owner_email: String(f.owner_email || "Unknown"),
+              active_shares_count: Number(f.active_shares_count || 0),
+            }))
+          : [];
+
+        const nextTotalCount = Number(data.totalCount ?? mapped.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          files: mapped,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setFiles(mapped);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch admin files:", err);
+        setActionError(err instanceof Error ? err.message : "Failed to load files");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchFilesPage(1, statusFilterRef.current, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchFilesPage]);
+
+  const handleStatusFilterChange = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    void fetchFilesPage(1, nextStatus, searchTerm);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchFilesPage(nextPage, statusFilter, searchTerm);
+    }
+  };
+
+  const filteredFiles = files;
 
   const handleForceDelete = async () => {
     if (!deletingFile) return;
@@ -86,7 +231,8 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
         throw new Error(data.error || "Failed to force delete file");
       }
 
-      // Update state locally
+      // Invalidate cache and update state locally
+      pageCacheRef.current.clear();
       setFiles((prev) =>
         prev.map((f) =>
           f.id === deletingFile.id
@@ -124,7 +270,7 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
           <Search className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
-            placeholder="Search by filename or owner email..."
+            placeholder="Search by filename..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-background border border-border rounded-xl pl-9 pr-4 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-purple-500/30"
@@ -135,7 +281,7 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
           <Filter className="w-3.5 h-3.5 text-muted-foreground" />
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => handleStatusFilterChange(e.target.value)}
             className="bg-transparent border-none text-xs text-foreground focus:outline-none cursor-pointer"
           >
             <option value="all">All Statuses</option>
@@ -166,7 +312,16 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60 text-muted-foreground">
-              {filteredFiles.length === 0 ? (
+              {loading && filteredFiles.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="text-center py-10 text-muted-foreground">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Loading files...
+                    </span>
+                  </td>
+                </tr>
+              ) : filteredFiles.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-center py-10 text-muted-foreground">
                     No files found matching criteria.
@@ -283,6 +438,35 @@ export function AdminFileAudit({ initialFiles }: AdminFileAuditProps) {
               )}
             </tbody>
           </table>
+        </div>
+        <div className="border-t border-border px-4 py-3 flex items-center justify-between text-xs bg-muted/20 text-muted-foreground">
+          <div className="flex items-center gap-2">
+            <span>
+              Page <span className="font-semibold text-foreground">{page}</span> of{" "}
+              <span className="font-semibold text-foreground">{totalPages}</span> ({totalCount} files)
+            </span>
+            {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-500" />}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={page <= 1 || loading}
+              onClick={() => handlePageChange(page - 1)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Previous</span>
+            </button>
+            <button
+              type="button"
+              disabled={page >= totalPages || loading}
+              onClick={() => handlePageChange(page + 1)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-background text-foreground hover:bg-muted disabled:opacity-40 disabled:pointer-events-none transition cursor-pointer"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 

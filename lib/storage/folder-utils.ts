@@ -49,6 +49,30 @@ export interface FolderTreeNode extends FolderItem {
 }
 
 /**
+ * Pure helper that builds a hierarchical tree from a flat list of FolderItem objects.
+ */
+export function buildFolderTree(folders: FolderItem[]): FolderTreeNode[] {
+  const nodeMap = new Map<string, FolderTreeNode>();
+
+  for (const f of folders) {
+    nodeMap.set(f.path, { ...f, children: [] });
+  }
+
+  const rootNodes: FolderTreeNode[] = [];
+
+  for (const f of folders) {
+    const node = nodeMap.get(f.path)!;
+    if (f.parent_path && nodeMap.has(f.parent_path)) {
+      nodeMap.get(f.parent_path)!.children.push(node);
+    } else {
+      rootNodes.push(node);
+    }
+  }
+
+  return rootNodes;
+}
+
+/**
  * Validates and sanitizes a single folder name segment
  */
 export function sanitizeFolderName(name?: string | null): string {

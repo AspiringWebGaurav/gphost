@@ -39,23 +39,33 @@ interface RawShareLinkRow {
     | { xurl_short_url: string; status: string }[];
 }
 
-async function fetchActiveShareLinks(userId: string): Promise<ShareLinkItem[]> {
+const LINKS_PAGE_SIZE = 20;
+
+async function fetchActiveShareLinks(userId: string): Promise<{
+  links: ShareLinkItem[];
+  totalCount: number;
+  totalPages: number;
+}> {
   const adminClient = createAdminClient();
   const now = Date.now();
+  const nowIso = new Date(now).toISOString();
 
-  // Query user's share links with target file metadata and xurl mappings
+  // Query user's share links (Page 1 only) with target file metadata and xurl mappings
   // Strictly enforce that the target file is ACTIVE and link is active
-  const { data: rawLinks } = await adminClient
+  const { data: rawLinks, count } = await adminClient
     .from("share_links")
     .select(
       `id, slug, max_downloads, download_count, is_single_use, is_active, expires_at, created_at, password_hash,
        files!inner(id, sanitized_name, byte_size, mime_type, user_id, status, expires_at),
-       xurl_mappings(xurl_short_url, status)`
+       xurl_mappings(xurl_short_url, status)`,
+      { count: "exact" }
     )
     .eq("files.user_id", userId)
     .eq("files.status", "ACTIVE")
     .eq("is_active", true)
-    .order("created_at", { ascending: false });
+    .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+    .order("created_at", { ascending: false })
+    .range(0, LINKS_PAGE_SIZE - 1);
 
   const allRows = (rawLinks as unknown as RawShareLinkRow[] | null) || [];
   const staleLinkIds: string[] = [];
@@ -97,7 +107,7 @@ async function fetchActiveShareLinks(userId: string): Promise<ShareLinkItem[]> {
       .then(() => {});
   }
 
-  return activeRows.map((l: RawShareLinkRow) => {
+  const formattedLinks = activeRows.map((l: RawShareLinkRow) => {
     const file = Array.isArray(l.files) ? l.files[0] : l.files;
     const xurl = Array.isArray(l.xurl_mappings) ? l.xurl_mappings[0] : l.xurl_mappings;
     const isHtml =
@@ -124,6 +134,15 @@ async function fetchActiveShareLinks(userId: string): Promise<ShareLinkItem[]> {
       xurl_status: xurl?.status || null,
     };
   });
+
+  const totalCount = count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / LINKS_PAGE_SIZE));
+
+  return {
+    links: formattedLinks,
+    totalCount,
+    totalPages,
+  };
 }
 
 export default async function LinksPage() {
@@ -139,7 +158,7 @@ export default async function LinksPage() {
     redirect("/access-gate");
   }
 
-  const formattedLinks = await fetchActiveShareLinks(user.id);
+  const { links: formattedLinks, totalCount, totalPages } = await fetchActiveShareLinks(user.id);
 
   return (
     <div className="space-y-3 sm:space-y-6 max-w-6xl w-full mx-auto">
@@ -152,7 +171,11 @@ export default async function LinksPage() {
         </p>
       </div>
 
-      <LinksTable initialLinks={formattedLinks} />
+      <LinksTable
+        initialLinks={formattedLinks}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
+      />
     </div>
   );
 }

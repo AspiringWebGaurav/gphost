@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Link as LinkIcon,
   Copy,
@@ -21,12 +21,15 @@ import {
   Music,
   Code2,
   QrCode,
+  Search,
+  X,
 } from "lucide-react";
 import { ConfirmationModal } from "@/components/ui/confirmation-modal";
 import { ExpiryStatusBadge } from "@/components/ui/expiry-status-badge";
 import { FileAnalyticsModal } from "@/components/dashboard/file-analytics-modal";
 import { InfoTooltip } from "@/components/ui/info-tooltip";
 import { QrCodeModal } from "@/components/ui/qr-code-modal";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import { storageEvents } from "@/lib/storage/events";
 import { authFetch } from "@/lib/auth/client-fetch";
 
@@ -74,7 +77,12 @@ function getFileIcon(filename: string, mimeType?: string) {
 
 interface LinksTableProps {
   initialLinks: ShareLinkItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
 }
+
+const LINKS_PAGE_SIZE = 20;
+const LINKS_CACHE_TTL_MS = 45_000;
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -84,13 +92,137 @@ function formatBytes(bytes: number): string {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
 }
 
-export function LinksTable({ initialLinks }: LinksTableProps) {
+export function LinksTable({
+  initialLinks,
+  initialTotalCount,
+  initialTotalPages,
+}: LinksTableProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialLinks.length;
+  const resolvedInitialPages =
+    initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / LINKS_PAGE_SIZE));
+
   const [links, setLinks] = useState<ShareLinkItem[]>(initialLinks);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        links: ShareLinkItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
 
   // Keep links synchronized when Server Component re-renders (e.g. router.refresh())
   useEffect(() => {
     setLinks(initialLinks);
-  }, [initialLinks]);
+    setTotalCount(resolvedInitialTotal);
+    setTotalPages(resolvedInitialPages);
+    setPage(1);
+    pageCacheRef.current.set("|1", {
+      links: initialLinks,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialLinks, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchLinksPage = useCallback(
+    async (nextPage: number, nextQuery: string, force = false) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < LINKS_CACHE_TTL_MS) {
+          setLinks(cached.links);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          setFetchError(null);
+          return;
+        }
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setFetchError(null);
+
+      try {
+        const params = new URLSearchParams({
+          page: nextPage.toString(),
+          pageSize: LINKS_PAGE_SIZE.toString(),
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await authFetch(`/api/links?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load share links");
+        }
+
+        const nextLinks: ShareLinkItem[] = Array.isArray(data.links) ? data.links : [];
+        const nextTotalCount = Number(data.totalCount ?? nextLinks.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          links: nextLinks,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setLinks(nextLinks);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch links:", err);
+        setFetchError(err instanceof Error ? err.message : "Failed to load share links");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchLinksPage(1, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchLinksPage]);
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchLinksPage(nextPage, searchTerm);
+    }
+  };
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
   const [linkToDelete, setLinkToDelete] = useState<ShareLinkItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -133,6 +265,7 @@ export function LinksTable({ initialLinks }: LinksTableProps) {
       });
       const data = await res.json();
       if (res.ok && data.shortUrl) {
+        pageCacheRef.current.clear();
         setLinks((prev) =>
           prev.map((l) =>
             l.slug === slug
@@ -168,12 +301,20 @@ export function LinksTable({ initialLinks }: LinksTableProps) {
       });
 
       if (res.ok) {
-        setLinks((prev) => prev.filter((l) => l.id !== linkToDelete.id));
+        pageCacheRef.current.clear();
+        const remainingOnPage = links.filter((l) => l.id !== linkToDelete.id);
+        setLinks(remainingOnPage);
+        setTotalCount((c) => Math.max(0, c - 1));
         storageEvents.emit("share:lifecycle", {
           action: "deleted",
           oldShareLink: linkToDelete as unknown as Record<string, unknown>,
         });
         setLinkToDelete(null);
+        if (remainingOnPage.length === 0 && page > 1) {
+          void fetchLinksPage(page - 1, searchTerm, true);
+        } else {
+          void fetchLinksPage(page, searchTerm, true);
+        }
       } else {
         const data = await res.json().catch(() => ({}));
         setDeleteError(data.error || "Failed to delete share link");
@@ -211,7 +352,7 @@ export function LinksTable({ initialLinks }: LinksTableProps) {
     return true;
   });
 
-  if (visibleLinks.length === 0) {
+  if (visibleLinks.length === 0 && !searchTerm.trim() && page === 1 && !loading) {
     return (
       <div className="p-10 text-center rounded-2xl border border-border bg-card shadow-2xs text-muted-foreground">
         <LinkIcon className="w-10 h-10 mx-auto mb-2 opacity-40 text-blue-500" />
@@ -222,8 +363,51 @@ export function LinksTable({ initialLinks }: LinksTableProps) {
   }
 
   return (
-    <div className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
-      <div className="divide-y divide-border">
+    <div className="space-y-4">
+      {/* Search Bar */}
+      <div className="relative">
+        <Search className="w-4 h-4 text-muted-foreground absolute left-3.5 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="Search active share links by filename or slug..."
+          className="w-full pl-10 pr-9 py-2.5 bg-card border border-border rounded-xl text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition"
+        />
+        {searchTerm && (
+          <button
+            type="button"
+            onClick={() => setSearchTerm("")}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+            title="Clear search"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+
+      {fetchError && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{fetchError}</span>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-border bg-card shadow-2xs overflow-hidden">
+        {visibleLinks.length === 0 ? (
+          <div className="p-10 text-center text-muted-foreground">
+            <LinkIcon className="w-8 h-8 mx-auto mb-2 opacity-40 text-blue-500" />
+            <p className="text-sm font-semibold text-foreground">
+              {loading ? "Loading share links..." : "No matching share links found"}
+            </p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {searchTerm.trim()
+                ? "Try a different filename or slug."
+                : "No active links on this page."}
+            </p>
+          </div>
+        ) : (
+        <div className="divide-y divide-border">
         {visibleLinks.map((link) => {
           const gphostPublicUrl = `${publicGphostOrigin}/f/${link.slug}`;
           const gphostOpenUrl = `/f/${link.slug}`;
@@ -589,6 +773,16 @@ export function LinksTable({ initialLinks }: LinksTableProps) {
             </div>
           );
         })}
+        </div>
+        )}
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          itemLabel="links"
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
       </div>
 
       {/* Confirmation Modal for Nuclear Share Link Deletion */}

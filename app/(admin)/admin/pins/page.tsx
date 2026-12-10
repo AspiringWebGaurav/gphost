@@ -5,19 +5,27 @@ import { KeyRound } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
+const PINS_PAGE_SIZE = 20;
+
 export default async function AdminPinsPage() {
   await requireAdminUser();
   const adminClient = createAdminClient();
 
-  // Fetch all onboarding PINs
-  const { data: pins, error } = await adminClient
+  // Fetch Page 1 onboarding PINs
+  const { data: pins, count, error } = await adminClient
     .from("onboarding_pins")
-    .select("id, label, is_active, max_uses, times_used, expires_at, created_at")
-    .order("created_at", { ascending: false });
+    .select("id, label, is_active, max_uses, times_used, expires_at, created_at", {
+      count: "exact",
+    })
+    .order("created_at", { ascending: false })
+    .range(0, PINS_PAGE_SIZE - 1);
 
   if (error) {
     console.error("Failed to load onboarding pins:", error);
   }
+
+  const totalCount = count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PINS_PAGE_SIZE));
 
   const initialPins: OnboardingPinItem[] = (pins || []).map((p) => {
     let displayLabel = p.label || "";
@@ -61,7 +69,11 @@ export default async function AdminPinsPage() {
         </p>
       </div>
 
-      <PinsManager initialPins={initialPins} />
+      <PinsManager
+        initialPins={initialPins}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
+      />
     </div>
   );
 }

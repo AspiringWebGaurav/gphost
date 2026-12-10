@@ -53,7 +53,7 @@ export async function GET() {
       ratelimitBreaker,
     ] = await Promise.all([
       adminClient.from("profiles").select("status, role, quota_bytes, storage_used_bytes, reserved_bytes"),
-      adminClient.from("files").select("status, byte_size"),
+      adminClient.from("files").select("status, byte_size").neq("status", "PURGED"),
       adminClient.from("access_requests").select("status"),
       adminClient.from("onboarding_pins").select("is_active"),
       adminClient.from("file_downloads").select("id", { count: "exact", head: true }),

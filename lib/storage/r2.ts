@@ -13,6 +13,8 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   ListObjectsV2Command,
+  ListMultipartUploadsCommand,
+  ListPartsCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import crypto from "crypto";
@@ -379,6 +381,46 @@ export interface R2ObjectSummary {
   lastModified: string | null;
 }
 
+export interface R2ObjectPage {
+  objects: R2ObjectSummary[];
+  nextCursor: string | null;
+  isTruncated: boolean;
+}
+
+/**
+ * Lists a single page of objects in Cloudflare R2 using S3 ContinuationToken cursor pagination.
+ */
+export async function listR2ObjectsPage(options?: {
+  prefix?: string;
+  cursor?: string | null;
+  maxKeys?: number;
+}): Promise<R2ObjectPage> {
+  const client = getR2Client();
+  const maxKeys = Math.min(200, Math.max(1, options?.maxKeys ?? 100));
+  const command = new ListObjectsV2Command({
+    Bucket: R2_BUCKET_NAME,
+    Prefix: options?.prefix,
+    MaxKeys: maxKeys,
+    ContinuationToken: options?.cursor || undefined,
+  });
+  const res = await client.send(command);
+  const objects: R2ObjectSummary[] = [];
+  for (const obj of res.Contents || []) {
+    if (!obj.Key) continue;
+    objects.push({
+      key: obj.Key,
+      size: obj.Size || 0,
+      lastModified: obj.LastModified ? obj.LastModified.toISOString() : null,
+    });
+  }
+  const isTruncated = Boolean(res.IsTruncated && res.NextContinuationToken);
+  return {
+    objects,
+    nextCursor: isTruncated ? res.NextContinuationToken || null : null,
+    isTruncated,
+  };
+}
+
 /**
  * Lists all objects in Cloudflare R2 (paginating with ContinuationToken)
  * with size and lastModified metadata for Maintenance Mode & R2 Explorer.
@@ -387,8 +429,11 @@ export async function listAllR2Objects(prefix?: string): Promise<R2ObjectSummary
   const client = getR2Client();
   const results: R2ObjectSummary[] = [];
   let continuationToken: string | undefined;
+  const MAX_PAGES = 50;
+  let pageCount = 0;
 
   do {
+    pageCount += 1;
     const command = new ListObjectsV2Command({
       Bucket: R2_BUCKET_NAME,
       Prefix: prefix,
@@ -403,8 +448,152 @@ export async function listAllR2Objects(prefix?: string): Promise<R2ObjectSummary
         lastModified: obj.LastModified ? obj.LastModified.toISOString() : null,
       });
     }
-    continuationToken = res.IsTruncated ? res.NextContinuationToken : undefined;
+    continuationToken = res.IsTruncated && pageCount < MAX_PAGES ? res.NextContinuationToken : undefined;
   } while (continuationToken);
+
+  return results;
+}
+
+export interface R2MultipartUploadSummary {
+  key: string;
+  uploadId: string;
+  initiated: string | null;
+  partsCount: number;
+  totalBytes: number;
+  partsTruncated?: boolean;
+}
+
+/**
+ * Lists incomplete/in-progress multipart uploads in Cloudflare R2,
+ * with bounded ListParts inspection to protect Vercel Hobby 10s timeouts
+ * and avoid unbounded R2 Class A operation burn.
+ */
+export async function listR2MultipartUploads(prefix?: string): Promise<R2MultipartUploadSummary[]> {
+  const client = getR2Client();
+  const uploads: Array<{ key: string; uploadId: string; initiated: string | null }> = [];
+  let keyMarker: string | undefined;
+  let uploadIdMarker: string | undefined;
+  const MAX_UPLOAD_PAGES = 5;
+  let uploadPages = 0;
+
+  do {
+    uploadPages += 1;
+    const command = new ListMultipartUploadsCommand({
+      Bucket: R2_BUCKET_NAME,
+      Prefix: prefix,
+      KeyMarker: keyMarker,
+      UploadIdMarker: uploadIdMarker,
+    });
+    const res = await client.send(command);
+    for (const u of res.Uploads || []) {
+      if (!u.Key || !u.UploadId) continue;
+      uploads.push({
+        key: u.Key,
+        uploadId: u.UploadId,
+        initiated: u.Initiated ? u.Initiated.toISOString() : null,
+      });
+    }
+    if (res.IsTruncated && uploadPages < MAX_UPLOAD_PAGES) {
+      keyMarker = res.NextKeyMarker;
+      uploadIdMarker = res.NextUploadIdMarker;
+    } else {
+      keyMarker = undefined;
+      uploadIdMarker = undefined;
+    }
+  } while (keyMarker || uploadIdMarker);
+
+  if (uploads.length === 0) {
+    return [];
+  }
+
+  const MAX_PARTS_INSPECT = 20;
+  const MAX_PART_PAGES_PER_UPLOAD = 2;
+  const PARTS_TIME_BUDGET_MS = 2500;
+  const startedAt = Date.now();
+
+  const toInspect = uploads.slice(0, MAX_PARTS_INSPECT);
+  const skipped = uploads.slice(MAX_PARTS_INSPECT);
+
+  const results: R2MultipartUploadSummary[] = [];
+  const CONCURRENCY = 6;
+  for (let i = 0; i < toInspect.length; i += CONCURRENCY) {
+    if (Date.now() - startedAt > PARTS_TIME_BUDGET_MS) {
+      for (const u of toInspect.slice(i)) {
+        results.push({
+          key: u.key,
+          uploadId: u.uploadId,
+          initiated: u.initiated,
+          partsCount: 0,
+          totalBytes: 0,
+          partsTruncated: true,
+        });
+      }
+      break;
+    }
+
+    const chunk = toInspect.slice(i, i + CONCURRENCY);
+    const chunkResults = await Promise.all(
+      chunk.map(async (u): Promise<R2MultipartUploadSummary> => {
+        let partsCount = 0;
+        let totalBytes = 0;
+        let partNumberMarker: string | undefined;
+        let partPages = 0;
+        let partsTruncated = false;
+
+        try {
+          do {
+            partPages += 1;
+            const partsRes = await client.send(
+              new ListPartsCommand({
+                Bucket: R2_BUCKET_NAME,
+                Key: u.key,
+                UploadId: u.uploadId,
+                PartNumberMarker: partNumberMarker,
+              })
+            );
+            for (const part of partsRes.Parts || []) {
+              partsCount += 1;
+              totalBytes += part.Size || 0;
+            }
+            if (partsRes.IsTruncated) {
+              if (partPages < MAX_PART_PAGES_PER_UPLOAD && Date.now() - startedAt <= PARTS_TIME_BUDGET_MS) {
+                partNumberMarker = partsRes.NextPartNumberMarker;
+              } else {
+                partsTruncated = true;
+                partNumberMarker = undefined;
+              }
+            } else {
+              partNumberMarker = undefined;
+            }
+          } while (partNumberMarker);
+        } catch (err) {
+          console.warn(`Failed to list parts for multipart upload ${u.key} (${u.uploadId}):`, err);
+          partsTruncated = true;
+        }
+
+        return {
+          key: u.key,
+          uploadId: u.uploadId,
+          initiated: u.initiated,
+          partsCount,
+          totalBytes,
+          ...(partsTruncated ? { partsTruncated: true } : {}),
+        };
+      })
+    );
+    results.push(...chunkResults);
+  }
+
+  for (const u of skipped) {
+    results.push({
+      key: u.key,
+      uploadId: u.uploadId,
+      initiated: u.initiated,
+      partsCount: 0,
+      totalBytes: 0,
+      partsTruncated: true,
+    });
+  }
 
   return results;
 }

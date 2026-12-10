@@ -25,54 +25,118 @@ function formatBytes(bytes: number): string {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
 }
 
+interface CachedAdminStats {
+  users?: {
+    total?: number;
+    approved?: number;
+    pending?: number;
+  };
+  storage?: {
+    totalCommittedBytes?: number;
+    totalReservedBytes?: number;
+  };
+  files?: {
+    total?: number;
+    active?: number;
+  };
+  onboarding?: {
+    pendingRequests?: number;
+    activePins?: number;
+    totalPins?: number;
+  };
+  xurl?: {
+    isQuotaCooldown?: boolean;
+    isRateLimited?: boolean;
+  };
+}
+
 export default async function AdminOverviewPage() {
   await requireAdminUser();
   const adminClient = createAdminClient();
 
-  // Fetch aggregates
-  const [
-    profilesRes,
-    filesRes,
-    requestsRes,
-    pinsRes,
-    cooldownBreaker,
-    ratelimitBreaker,
-  ] = await Promise.all([
-    adminClient.from("profiles").select("status, storage_used_bytes, reserved_bytes"),
-    adminClient.from("files").select("status, byte_size"),
-    adminClient.from("access_requests").select("status"),
-    adminClient.from("onboarding_pins").select("is_active"),
-    redis.get("circuit:xurl:cooldown"),
-    redis.get("circuit:xurl:ratelimit"),
-  ]);
-
-  const profiles = profilesRes.data || [];
+  let totalUsers = 0;
   let approvedCount = 0;
   let pendingUsersCount = 0;
   let totalStorageUsed = 0;
   let totalReservedBytes = 0;
-
-  for (const p of profiles) {
-    if (p.status === "approved") approvedCount++;
-    else if (p.status === "pending") pendingUsersCount++;
-    totalStorageUsed += Number(p.storage_used_bytes || 0);
-    totalReservedBytes += Number(p.reserved_bytes || 0);
-  }
-
-  const files = filesRes.data || [];
   let activeFilesCount = 0;
-  for (const f of files) {
-    if (f.status === "ACTIVE") activeFilesCount++;
+  let totalFilesCount = 0;
+  let pendingRequests = 0;
+  let activePins = 0;
+  let totalPins = 0;
+  let isQuotaCooldown = false;
+  let isRateLimited = false;
+
+  let cachedStats: CachedAdminStats | null = null;
+  try {
+    cachedStats = await redis.get<CachedAdminStats>("admin:dashboard:stats");
+  } catch {}
+
+  if (cachedStats?.users && cachedStats?.storage && cachedStats?.files && cachedStats?.onboarding) {
+    totalUsers = Number(cachedStats.users.total || 0);
+    approvedCount = Number(cachedStats.users.approved || 0);
+    pendingUsersCount = Number(cachedStats.users.pending || 0);
+    totalStorageUsed = Number(cachedStats.storage.totalCommittedBytes || 0);
+    totalReservedBytes = Number(cachedStats.storage.totalReservedBytes || 0);
+    activeFilesCount = Number(cachedStats.files.active || 0);
+    totalFilesCount = Number(cachedStats.files.total || 0);
+    pendingRequests = Number(cachedStats.onboarding.pendingRequests || 0);
+    activePins = Number(cachedStats.onboarding.activePins || 0);
+    isQuotaCooldown = Boolean(cachedStats.xurl?.isQuotaCooldown);
+    isRateLimited = Boolean(cachedStats.xurl?.isRateLimited);
+
+    if (typeof cachedStats.onboarding.totalPins === "number") {
+      totalPins = cachedStats.onboarding.totalPins;
+    } else {
+      const { count } = await adminClient
+        .from("onboarding_pins")
+        .select("id", { count: "exact", head: true });
+      totalPins = count || activePins;
+    }
+  } else {
+    // Cache miss: use head:true count queries instead of transferring full rows into Node.js
+    const [
+      totalUsersRes,
+      approvedUsersRes,
+      pendingUsersRes,
+      storageRes,
+      activeFilesRes,
+      totalFilesRes,
+      pendingRequestsRes,
+      activePinsRes,
+      totalPinsRes,
+      cooldownBreaker,
+      ratelimitBreaker,
+    ] = await Promise.all([
+      adminClient.from("profiles").select("id", { count: "exact", head: true }),
+      adminClient.from("profiles").select("id", { count: "exact", head: true }).eq("status", "approved"),
+      adminClient.from("profiles").select("id", { count: "exact", head: true }).eq("status", "pending"),
+      adminClient.from("profiles").select("storage_used_bytes, reserved_bytes"),
+      adminClient.from("files").select("id", { count: "exact", head: true }).eq("status", "ACTIVE"),
+      adminClient.from("files").select("id", { count: "exact", head: true }).neq("status", "PURGED"),
+      adminClient.from("access_requests").select("id", { count: "exact", head: true }).eq("status", "pending"),
+      adminClient.from("onboarding_pins").select("id", { count: "exact", head: true }).eq("is_active", true),
+      adminClient.from("onboarding_pins").select("id", { count: "exact", head: true }),
+      redis.get("circuit:xurl:cooldown"),
+      redis.get("circuit:xurl:ratelimit"),
+    ]);
+
+    totalUsers = totalUsersRes.count || 0;
+    approvedCount = approvedUsersRes.count || 0;
+    pendingUsersCount = pendingUsersRes.count || 0;
+    activeFilesCount = activeFilesRes.count || 0;
+    totalFilesCount = totalFilesRes.count || 0;
+    pendingRequests = pendingRequestsRes.count || 0;
+    activePins = activePinsRes.count || 0;
+    totalPins = totalPinsRes.count || 0;
+    isQuotaCooldown = Boolean(cooldownBreaker);
+    isRateLimited = Boolean(ratelimitBreaker);
+
+    for (const p of storageRes.data || []) {
+      totalStorageUsed += Number(p.storage_used_bytes || 0);
+      totalReservedBytes += Number(p.reserved_bytes || 0);
+    }
   }
-
-  const requests = requestsRes.data || [];
-  const pendingRequests = requests.filter((r) => r.status === "pending").length;
-
-  const pins = pinsRes.data || [];
-  const activePins = pins.filter((p) => p.is_active).length;
-
-  const isQuotaCooldown = Boolean(cooldownBreaker);
-  const isRateLimited = Boolean(ratelimitBreaker);
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto">
@@ -121,7 +185,7 @@ export default async function AdminOverviewPage() {
             <Users className="w-4 h-4 text-blue-500" />
           </div>
           <div>
-            <div className="text-2xl font-bold text-foreground">{profiles.length}</div>
+            <div className="text-2xl font-bold text-foreground">{totalUsers}</div>
             <div className="text-xs text-muted-foreground mt-1">
               <span className="text-emerald-600 dark:text-emerald-400 font-medium">{approvedCount} approved</span>
               {pendingUsersCount > 0 && ` • ${pendingUsersCount} pending`}
@@ -154,7 +218,7 @@ export default async function AdminOverviewPage() {
           <div>
             <div className="text-2xl font-bold text-foreground">{activeFilesCount}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {files.length} total historical files
+              {totalFilesCount} total historical files
             </div>
           </div>
         </div>
@@ -168,7 +232,7 @@ export default async function AdminOverviewPage() {
           <div>
             <div className="text-2xl font-bold text-foreground">{activePins}</div>
             <div className="text-xs text-muted-foreground mt-1">
-              {pins.length} total created PINs
+              {totalPins} total created PINs
             </div>
           </div>
         </div>

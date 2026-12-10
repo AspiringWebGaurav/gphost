@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useRef, useCallback, useEffect } from "react";
 import {
   RefreshCw,
   AlertTriangle,
@@ -9,7 +9,10 @@ import {
   ExternalLink,
   Loader2,
   RotateCcw,
+  Search,
+  Filter,
 } from "lucide-react";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 
 export interface XurlMappingItem {
   id: string;
@@ -24,18 +27,35 @@ export interface XurlMappingItem {
 
 interface XurlMonitorProps {
   initialMappings: XurlMappingItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
   isCooldown: boolean;
   isRatelimited: boolean;
   totalMonthlyCount: number;
 }
 
+const XURL_PAGE_SIZE = 20;
+const XURL_CACHE_TTL_MS = 45_000;
+
 export function XurlMonitor({
   initialMappings,
+  initialTotalCount,
+  initialTotalPages,
   isCooldown,
   isRatelimited,
   totalMonthlyCount,
 }: XurlMonitorProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialMappings.length;
+  const resolvedInitialPages =
+    initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / XURL_PAGE_SIZE));
+
   const [mappings, setMappings] = useState<XurlMappingItem[]>(initialMappings);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
   const [cooldownActive, setCooldownActive] = useState(isCooldown);
   const [ratelimitActive, setRatelimitActive] = useState(isRatelimited);
 
@@ -44,6 +64,130 @@ export function XurlMonitor({
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        mappings: XurlMappingItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const statusFilterRef = useRef(statusFilter);
+  useEffect(() => {
+    statusFilterRef.current = statusFilter;
+  }, [statusFilter]);
+
+  useEffect(() => {
+    pageCacheRef.current.set("all||1", {
+      mappings: initialMappings,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialMappings, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchMappingsPage = useCallback(
+    async (nextPage: number, nextStatus: string, nextQuery: string, force = false) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${nextStatus}|${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < XURL_CACHE_TTL_MS) {
+          setMappings(cached.mappings);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          setFeedbackError(null);
+          return;
+        }
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setFeedbackError(null);
+
+      try {
+        const params = new URLSearchParams({
+          page: nextPage.toString(),
+          pageSize: XURL_PAGE_SIZE.toString(),
+          status: nextStatus,
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await fetch(`/api/admin/xurl?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load XURL mappings");
+        }
+
+        const nextMappings: XurlMappingItem[] = Array.isArray(data.mappings)
+          ? data.mappings
+          : Array.isArray(data.recentMappings)
+          ? data.recentMappings
+          : [];
+        const nextTotalCount = Number(data.totalCount ?? nextMappings.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          mappings: nextMappings,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setMappings(nextMappings);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch XURL mappings:", err);
+        setFeedbackError(err instanceof Error ? err.message : "Failed to load XURL mappings");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchMappingsPage(1, statusFilterRef.current, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchMappingsPage]);
+
+  const handleStatusFilterChange = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    void fetchMappingsPage(1, nextStatus, searchTerm);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchMappingsPage(nextPage, statusFilter, searchTerm);
+    }
+  };
 
   const handleResetBreaker = async () => {
     setIsResetting(true);
@@ -90,6 +234,7 @@ export function XurlMonitor({
       }
 
       if (data.retryResult?.success) {
+        pageCacheRef.current.clear();
         setMappings((prev) =>
           prev.map((m) =>
             m.id === mapping.id
@@ -220,13 +365,40 @@ export function XurlMonitor({
 
       {/* Mappings Table */}
       <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-sm">
-        <div className="px-4 py-3 border-b border-border bg-muted/30 flex items-center justify-between">
-          <h3 className="text-xs font-semibold text-foreground">
-            Recent Shortlink Mappings
-          </h3>
-          <span className="text-[11px] text-muted-foreground font-mono">
-            Total: {mappings.length}
-          </span>
+        <div className="px-4 py-3 border-b border-border bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <h3 className="text-xs font-semibold text-foreground">
+              Shortlink Mappings
+            </h3>
+            <span className="text-[11px] text-muted-foreground font-mono">
+              ({totalCount})
+            </span>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Search short URL or error..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full sm:w-56 bg-background border border-border rounded-lg pl-8 pr-3 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-purple-500/30"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 bg-background border border-border rounded-lg px-2.5 py-1 text-xs text-muted-foreground">
+              <Filter className="w-3 h-3 text-muted-foreground" />
+              <select
+                value={statusFilter}
+                onChange={(e) => handleStatusFilterChange(e.target.value)}
+                className="bg-transparent border-none text-xs text-foreground focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="pending">Pending</option>
+                <option value="failed">Failed</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -348,6 +520,14 @@ export function XurlMonitor({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          itemLabel="mappings"
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
       </div>
     </div>
   );

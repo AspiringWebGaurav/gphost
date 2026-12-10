@@ -5,21 +5,30 @@ import { Users } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
+const USERS_PAGE_SIZE = 20;
+
 export default async function AdminUsersPage() {
   const { user } = await requireAdminUser();
   const adminClient = createAdminClient();
   const ownerEmail = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
   const isOwner = Boolean(ownerEmail && user.email?.toLowerCase() === ownerEmail);
 
-  // Fetch all profiles
-  const { data: profiles, error } = await adminClient
+  // Fetch Page 1 profiles
+  const { data: profiles, count, error } = await adminClient
     .from("profiles")
-    .select("id, email, full_name, avatar_url, role, status, quota_bytes, storage_used_bytes, reserved_bytes, can_create_permanent, created_at")
-    .order("created_at", { ascending: false });
+    .select(
+      "id, email, full_name, avatar_url, role, status, quota_bytes, storage_used_bytes, reserved_bytes, can_create_permanent, created_at",
+      { count: "exact" }
+    )
+    .order("created_at", { ascending: false })
+    .range(0, USERS_PAGE_SIZE - 1);
 
   if (error) {
     console.error("Failed to load profiles for admin:", error);
   }
+
+  const totalCount = count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / USERS_PAGE_SIZE));
 
   const initialUsers: AdminUserProfile[] = (profiles || []).map((p) => ({
     id: p.id,
@@ -52,6 +61,8 @@ export default async function AdminUsersPage() {
 
       <UserManager
         initialUsers={initialUsers}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
         currentUserId={user.id}
         isOwner={isOwner}
         ownerEmail={ownerEmail}

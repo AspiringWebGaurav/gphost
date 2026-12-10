@@ -17,33 +17,45 @@ interface RawXurlMappingRecord {
   updated_at: string;
 }
 
+const XURL_PAGE_SIZE = 20;
+
 export default async function AdminXurlPage() {
   await requireAdminUser();
   const adminClient = createAdminClient();
 
-  // Fetch circuit breaker flags from Redis and mappings from Supabase
+  // Fetch circuit breaker flags from Redis and Page 1 mappings from Supabase
   const [cooldownBreaker, ratelimitBreaker, mappingsRes, monthlyCountRes] =
     await Promise.all([
       redis.get("circuit:xurl:cooldown"),
       redis.get("circuit:xurl:ratelimit"),
       adminClient
         .from("xurl_mappings")
-        .select("id, share_link_id, status, short_url, attempts, last_error, created_at, updated_at")
+        .select("id, share_link_id, status, xurl_short_url, retry_count, last_error, created_at, updated_at", {
+          count: "exact",
+        })
         .order("created_at", { ascending: false })
-        .limit(50),
+        .range(0, XURL_PAGE_SIZE - 1),
       adminClient
         .from("xurl_mappings")
         .select("id", { count: "exact", head: true }),
     ]);
 
+  const totalCount = mappingsRes.count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / XURL_PAGE_SIZE));
+
   const initialMappings: XurlMappingItem[] = (
-    (mappingsRes.data as unknown as RawXurlMappingRecord[]) || []
-  ).map((m: RawXurlMappingRecord) => ({
+    (mappingsRes.data as unknown as Array<
+      Omit<RawXurlMappingRecord, "short_url" | "attempts"> & {
+        xurl_short_url?: string | null;
+        retry_count?: number;
+      }
+    >) || []
+  ).map((m) => ({
     id: m.id,
     share_link_id: m.share_link_id,
     status: m.status as "pending" | "active" | "failed",
-    short_url: m.short_url,
-    attempts: Number(m.attempts),
+    short_url: m.xurl_short_url ?? null,
+    attempts: Number(m.retry_count ?? 0),
     last_error: m.last_error,
     created_at: m.created_at,
     updated_at: m.updated_at,
@@ -66,6 +78,8 @@ export default async function AdminXurlPage() {
 
       <XurlMonitor
         initialMappings={initialMappings}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
         isCooldown={Boolean(cooldownBreaker)}
         isRatelimited={Boolean(ratelimitBreaker)}
         totalMonthlyCount={monthlyCountRes.count || 0}

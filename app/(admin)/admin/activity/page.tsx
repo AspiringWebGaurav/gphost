@@ -21,8 +21,10 @@ export default async function AdminActivityPage() {
   await requireAdminUser();
   const adminClient = createAdminClient();
 
-  // Fetch recent audit logs joined with profiles for actor info
-  const { data: logs, error } = await adminClient
+  const PAGE_SIZE = 20;
+
+  // Fetch page 1 of audit logs joined with profiles for actor info
+  const { data: logs, count, error } = await adminClient
     .from("audit_logs")
     .select(`
       id,
@@ -34,13 +36,16 @@ export default async function AdminActivityPage() {
       ip_hash,
       created_at,
       profiles:actor_id (email, full_name)
-    `)
+    `, { count: "exact" })
     .order("created_at", { ascending: false })
-    .limit(100);
+    .range(0, PAGE_SIZE - 1);
 
   if (error) {
     console.error("Failed to load audit logs:", error);
   }
+
+  const totalCount = count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
   const initialLogs: AuditLogItem[] = ((logs as unknown as RawActivityRow[]) || []).map((l: RawActivityRow) => {
     const profile = Array.isArray(l.profiles) ? l.profiles[0] : l.profiles;
@@ -73,7 +78,11 @@ export default async function AdminActivityPage() {
         </p>
       </div>
 
-      <AuditLogsViewer initialLogs={initialLogs} />
+      <AuditLogsViewer
+        initialLogs={initialLogs}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
+      />
     </div>
   );
 }

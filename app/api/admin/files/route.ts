@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
     let query = adminClient
       .from("files")
       .select(
-        "id, user_id, filename, sanitized_name, byte_size, mime_type, status, expiry_preset, expires_at, created_at, profiles!inner(email, full_name)",
+        "id, user_id, filename, sanitized_name, byte_size, mime_type, status, expiry_preset, expires_at, created_at, profiles!inner(email, full_name), share_links(id, is_active)",
         { count: "exact" }
       );
 
@@ -42,6 +42,8 @@ export async function GET(req: NextRequest) {
 
     if (statusFilter && statusFilter !== "all") {
       query = query.eq("status", statusFilter);
+    } else {
+      query = query.neq("status", "PURGED");
     }
 
     const from = (page - 1) * pageSize;
@@ -73,11 +75,13 @@ export async function GET(req: NextRequest) {
       expires_at: string | null;
       created_at: string;
       profiles?: { email: string; full_name: string | null } | { email: string; full_name: string | null }[];
+      share_links?: { id: string; is_active: boolean }[] | null;
     }
 
     // Format safe response (strictly clean of internal storage keys)
     const formattedFiles = (rawFiles as unknown as RawAdminFileRecord[] || []).map((f: RawAdminFileRecord) => {
       const profile = Array.isArray(f.profiles) ? f.profiles[0] : f.profiles;
+      const activeSharesCount = (f.share_links || []).filter((s) => s.is_active).length;
       return {
         id: f.id,
         user_id: f.user_id,
@@ -91,6 +95,7 @@ export async function GET(req: NextRequest) {
         created_at: f.created_at,
         owner_email: profile?.email || "unknown",
         owner_name: profile?.full_name || null,
+        active_shares_count: activeSharesCount,
       };
     });
 

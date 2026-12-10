@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useSyncExternalStore } from "react";
+import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import {
   CheckCircle,
   XCircle,
@@ -37,7 +38,14 @@ export interface AccessRequestItem {
 
 interface RequestsManagerProps {
   initialRequests: AccessRequestItem[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
+  initialPendingCount?: number;
+  initialHistoryCount?: number;
 }
+
+const REQUESTS_PAGE_SIZE = 20;
+const REQUESTS_CACHE_TTL_MS = 45_000;
 
 function generateRandomPin(): string {
   if (typeof window !== "undefined" && window.crypto) {
@@ -59,11 +67,55 @@ function useIsMounted() {
 
 export function RequestsManager({
   initialRequests,
+  initialTotalCount,
+  initialTotalPages,
+  initialPendingCount,
+  initialHistoryCount,
 }: RequestsManagerProps) {
   const mounted = useIsMounted();
+  const resolvedInitialTotal = initialTotalCount ?? initialRequests.length;
+  const resolvedInitialPages =
+    initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / REQUESTS_PAGE_SIZE));
+
   const [requests, setRequests] = useState<AccessRequestItem[]>(initialRequests);
   const [activeTab, setActiveTab] = useState<"pending" | "history">("pending");
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [pendingCount, setPendingCount] = useState(
+    initialPendingCount ?? initialRequests.filter((r) => r.status === "pending").length
+  );
+  const [historyCount, setHistoryCount] = useState(
+    initialHistoryCount ?? initialRequests.filter((r) => r.status !== "pending").length
+  );
+  const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        requests: AccessRequestItem[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const activeTabRef = useRef<"pending" | "history">(activeTab);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+
+  useEffect(() => {
+    pageCacheRef.current.set("pending||1", {
+      requests: initialRequests,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialRequests, resolvedInitialTotal, resolvedInitialPages]);
 
   // Approval & Issue PIN modal state
   const [approvingItem, setApprovingItem] = useState<AccessRequestItem | null>(null);
@@ -106,14 +158,116 @@ export function RequestsManager({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isProcessing]);
 
-  const pendingRequests = requests.filter((r) => r.status === "pending");
-  const historyRequests = requests.filter((r) => r.status !== "pending");
+  const fetchRequestsPage = useCallback(
+    async (
+      nextTab: "pending" | "history",
+      nextPage: number,
+      nextQuery: string,
+      force = false
+    ) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${nextTab}|${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < REQUESTS_CACHE_TTL_MS) {
+          setRequests(cached.requests);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          if (!trimmedQuery) {
+            if (nextTab === "pending") setPendingCount(cached.totalCount);
+            else setHistoryCount(cached.totalCount);
+          }
+          setErrorMsg(null);
+          return;
+        }
+      }
 
-  const currentList = (activeTab === "pending" ? pendingRequests : historyRequests).filter(
-    (r) =>
-      r.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (r.full_name && r.full_name.toLowerCase().includes(searchTerm.toLowerCase()))
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setErrorMsg(null);
+
+      try {
+        const params = new URLSearchParams({
+          tab: nextTab,
+          page: nextPage.toString(),
+          pageSize: REQUESTS_PAGE_SIZE.toString(),
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await fetch(`/api/admin/requests?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load access requests");
+        }
+
+        const nextRequests: AccessRequestItem[] = Array.isArray(data.requests)
+          ? data.requests
+          : [];
+        const nextTotalCount = Number(data.totalCount ?? nextRequests.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          requests: nextRequests,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setRequests(nextRequests);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+        if (!trimmedQuery) {
+          if (nextTab === "pending") setPendingCount(nextTotalCount);
+          else setHistoryCount(nextTotalCount);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch access requests:", err);
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load access requests");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
   );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchRequestsPage(activeTabRef.current, 1, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchRequestsPage]);
+
+  const handleTabChange = (nextTab: "pending" | "history") => {
+    setActiveTab(nextTab);
+    void fetchRequestsPage(nextTab, 1, searchTerm);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchRequestsPage(activeTab, nextPage, searchTerm);
+    }
+  };
+
+  const currentList = requests;
 
   const regeneratePin = () => {
     setGeneratedPin(generateRandomPin());
@@ -191,21 +345,19 @@ export function RequestsManager({
       const appliedMaxFiles = data.pin?.max_files !== undefined ? data.pin.max_files : maxFiles;
       const appliedQuota = data.pin?.quota_bytes !== undefined ? data.pin.quota_bytes : quotaBytes;
 
-      // Update local request state
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.id === approvingItem.id
-            ? {
-                ...r,
-                status: "approved",
-                reviewed_at: new Date().toISOString(),
-                rejection_reason: `PIN Issued: ${issuedPin} | Limit: ${
-                  appliedMaxFiles ? appliedMaxFiles + " files" : "Unlimited"
-                }`,
-              }
-            : r
-        )
-      );
+      pageCacheRef.current.clear();
+      const remaining = requests.filter((r) => r.id !== approvingItem.id);
+      const nextTotal = Math.max(0, totalCount - 1);
+      setRequests(remaining);
+      setPendingCount((c) => Math.max(0, c - 1));
+      setHistoryCount((c) => c + 1);
+      setTotalCount(nextTotal);
+      setTotalPages(Math.max(1, Math.ceil(nextTotal / REQUESTS_PAGE_SIZE)));
+      if (remaining.length === 0 && page > 1) {
+        void fetchRequestsPage(activeTab, page - 1, searchTerm, true);
+      } else {
+        void fetchRequestsPage(activeTab, page, searchTerm, true);
+      }
 
       // Show revealed PIN card modal with complete metadata
       setRevealedPin({
@@ -245,21 +397,22 @@ export function RequestsManager({
         throw new Error(data.message || data.error || "Failed to reject access request");
       }
 
-      setRequests((prev) =>
-        prev.map((r) =>
-          r.id === rejectingItem.id
-            ? {
-                ...r,
-                status: "rejected",
-                reviewed_at: new Date().toISOString(),
-                rejection_reason: rejectionReason || null,
-              }
-            : r
-        )
-      );
+      pageCacheRef.current.clear();
+      const remaining = requests.filter((r) => r.id !== rejectingItem.id);
+      const nextTotal = Math.max(0, totalCount - 1);
+      setRequests(remaining);
+      setPendingCount((c) => Math.max(0, c - 1));
+      setHistoryCount((c) => c + 1);
+      setTotalCount(nextTotal);
+      setTotalPages(Math.max(1, Math.ceil(nextTotal / REQUESTS_PAGE_SIZE)));
       setSuccessToast(`Access request from ${rejectingItem.email} rejected.`);
       setRejectingItem(null);
       setRejectionReason("");
+      if (remaining.length === 0 && page > 1) {
+        void fetchRequestsPage(activeTab, page - 1, searchTerm, true);
+      } else {
+        void fetchRequestsPage(activeTab, page, searchTerm, true);
+      }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Rejection failed");
     } finally {
@@ -289,6 +442,7 @@ export function RequestsManager({
         throw new Error(data.message || data.error || "Failed to revoke access");
       }
 
+      pageCacheRef.current.clear();
       setRequests((prev) =>
         prev.map((r) =>
           r.id === req.id
@@ -359,7 +513,7 @@ export function RequestsManager({
         <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-xl border border-border text-xs">
           <button
             type="button"
-            onClick={() => setActiveTab("pending")}
+            onClick={() => handleTabChange("pending")}
             className={`px-3.5 py-1.5 rounded-lg font-medium transition flex items-center gap-2 cursor-pointer ${
               activeTab === "pending"
                 ? "bg-purple-600 text-white shadow-xs"
@@ -368,15 +522,15 @@ export function RequestsManager({
           >
             <Clock className="w-3.5 h-3.5" />
             <span>Pending Review</span>
-            {pendingRequests.length > 0 && (
+            {pendingCount > 0 && (
               <span className="bg-purple-700 dark:bg-purple-800 text-white px-1.5 py-0.2 rounded-full text-[10px] font-bold">
-                {pendingRequests.length}
+                {pendingCount}
               </span>
             )}
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("history")}
+            onClick={() => handleTabChange("history")}
             className={`px-3.5 py-1.5 rounded-lg font-medium transition flex items-center gap-2 cursor-pointer ${
               activeTab === "history"
                 ? "bg-purple-600 text-white shadow-xs"
@@ -386,7 +540,7 @@ export function RequestsManager({
             <UserCheck className="w-3.5 h-3.5" />
             <span>Decision History</span>
             <span className="text-muted-foreground text-[10px] font-mono">
-              ({historyRequests.length})
+              ({historyCount})
             </span>
           </button>
         </div>
@@ -685,6 +839,14 @@ export function RequestsManager({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          itemLabel="requests"
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
       </div>
 
       {/* APPROVE & ISSUE PIN MODAL (PORTALED DIRECTLY TO BODY) */}
@@ -1024,7 +1186,7 @@ export function RequestsManager({
                   type="button"
                   onClick={() => {
                     setRevealedPin(null);
-                    setActiveTab("history");
+                    handleTabChange("history");
                   }}
                   className="flex-1 h-9 rounded-xl bg-muted hover:bg-muted/80 text-foreground text-xs font-semibold transition cursor-pointer"
                 >

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Search,
   Filter,
@@ -21,6 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 
 export interface AdminUserProfile {
   id: string;
@@ -38,10 +39,15 @@ export interface AdminUserProfile {
 
 interface UserManagerProps {
   initialUsers: AdminUserProfile[];
+  initialTotalCount?: number;
+  initialTotalPages?: number;
   currentUserId: string;
   isOwner: boolean;
   ownerEmail: string;
 }
+
+const USERS_PAGE_SIZE = 20;
+const USERS_CACHE_TTL_MS = 45_000;
 
 function formatBytes(bytes: number): string {
   if (bytes === -1) return "Unlimited";
@@ -54,16 +60,163 @@ function formatBytes(bytes: number): string {
 
 export function UserManager({
   initialUsers,
+  initialTotalCount,
+  initialTotalPages,
   currentUserId,
   isOwner,
   ownerEmail,
 }: UserManagerProps) {
+  const resolvedInitialTotal = initialTotalCount ?? initialUsers.length;
+  const resolvedInitialPages =
+    initialTotalPages ?? Math.max(1, Math.ceil(resolvedInitialTotal / USERS_PAGE_SIZE));
+
   const [users, setUsers] = useState<AdminUserProfile[]>(initialUsers);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(resolvedInitialTotal);
+  const [totalPages, setTotalPages] = useState(resolvedInitialPages);
+  const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [roleFilter, setRoleFilter] = useState<string>("all");
   const [processingUserId, setProcessingUserId] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<
+    Map<
+      string,
+      {
+        users: AdminUserProfile[];
+        totalCount: number;
+        totalPages: number;
+        fetchedAt: number;
+      }
+    >
+  >(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const statusFilterRef = useRef(statusFilter);
+  const roleFilterRef = useRef(roleFilter);
+  useEffect(() => {
+    statusFilterRef.current = statusFilter;
+  }, [statusFilter]);
+  useEffect(() => {
+    roleFilterRef.current = roleFilter;
+  }, [roleFilter]);
+
+  useEffect(() => {
+    pageCacheRef.current.set("all|all||1", {
+      users: initialUsers,
+      totalCount: resolvedInitialTotal,
+      totalPages: resolvedInitialPages,
+      fetchedAt: Date.now(),
+    });
+  }, [initialUsers, resolvedInitialTotal, resolvedInitialPages]);
+
+  const fetchUsersPage = useCallback(
+    async (
+      nextPage: number,
+      nextStatus: string,
+      nextRole: string,
+      nextQuery: string,
+      force = false
+    ) => {
+      const trimmedQuery = nextQuery.trim();
+      const cacheKey = `${nextStatus}|${nextRole}|${trimmedQuery}|${nextPage}`;
+      if (!force) {
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.fetchedAt < USERS_CACHE_TTL_MS) {
+          setUsers(cached.users);
+          setTotalCount(cached.totalCount);
+          setTotalPages(cached.totalPages);
+          setPage(nextPage);
+          setFetchError(null);
+          return;
+        }
+      }
+
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      setLoading(true);
+      setFetchError(null);
+
+      try {
+        const params = new URLSearchParams({
+          page: nextPage.toString(),
+          pageSize: USERS_PAGE_SIZE.toString(),
+          status: nextStatus,
+          role: nextRole,
+        });
+        if (trimmedQuery) {
+          params.set("q", trimmedQuery);
+        }
+
+        const res = await fetch(`/api/admin/users?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || "Failed to load users");
+        }
+
+        const nextUsers: AdminUserProfile[] = Array.isArray(data.users) ? data.users : [];
+        const nextTotalCount = Number(data.totalCount ?? nextUsers.length);
+        const nextTotalPages = Math.max(1, Number(data.totalPages ?? 1));
+
+        pageCacheRef.current.set(cacheKey, {
+          users: nextUsers,
+          totalCount: nextTotalCount,
+          totalPages: nextTotalPages,
+          fetchedAt: Date.now(),
+        });
+
+        setUsers(nextUsers);
+        setTotalCount(nextTotalCount);
+        setTotalPages(nextTotalPages);
+        setPage(Number(data.page ?? nextPage));
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        console.error("Failed to fetch users:", err);
+        setFetchError(err instanceof Error ? err.message : "Failed to load users");
+      } finally {
+        if (abortRef.current === controller) {
+          setLoading(false);
+        }
+      }
+    },
+    []
+  );
+
+  const isInitialMount = useRef(true);
+  useEffect(() => {
+    if (isInitialMount.current) {
+      isInitialMount.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      void fetchUsersPage(1, statusFilterRef.current, roleFilterRef.current, searchTerm);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchTerm, fetchUsersPage]);
+
+  const handleStatusFilterChange = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    void fetchUsersPage(1, nextStatus, roleFilter, searchTerm);
+  };
+
+  const handleRoleFilterChange = (nextRole: string) => {
+    setRoleFilter(nextRole);
+    void fetchUsersPage(1, statusFilter, nextRole, searchTerm);
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage >= 1 && nextPage <= totalPages && !loading) {
+      void fetchUsersPage(nextPage, statusFilter, roleFilter, searchTerm);
+    }
+  };
 
   // Realtime Live Synchronization on profiles table (0 polling)
   useEffect(() => {
@@ -85,6 +238,7 @@ export function UserManager({
           table: "profiles",
         },
         (payload: { eventType: string; new: Record<string, unknown>; old?: Record<string, unknown> }) => {
+          pageCacheRef.current.clear();
           if (payload.eventType === "UPDATE") {
             const updated = payload.new as Partial<AdminUserProfile>;
             setUsers((prev) =>
@@ -144,14 +298,7 @@ export function UserManager({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const filteredUsers = users.filter((u) => {
-    const matchesSearch =
-      u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (u.full_name && u.full_name.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesStatus = statusFilter === "all" || u.status === statusFilter;
-    const matchesRole = roleFilter === "all" || u.role === roleFilter;
-    return matchesSearch && matchesStatus && matchesRole;
-  });
+  const filteredUsers = users;
 
   const openEditModal = (target: AdminUserProfile) => {
     setEditingUser(target);
@@ -230,6 +377,7 @@ export function UserManager({
         throw new Error(data.message || data.error || `Failed to update status to ${newStatus}`);
       }
 
+      pageCacheRef.current.clear();
       setFeedbackToast(
         newStatus === "approved"
           ? `Access approved successfully for ${target.email}!`
@@ -264,9 +412,19 @@ export function UserManager({
         throw new Error(data.message || data.error || "Failed to delete user");
       }
 
-      setUsers((prev) => prev.filter((u) => u.id !== target.id));
+      pageCacheRef.current.clear();
+      const remaining = users.filter((u) => u.id !== target.id);
+      const nextTotal = Math.max(0, totalCount - 1);
+      setUsers(remaining);
+      setTotalCount(nextTotal);
+      setTotalPages(Math.max(1, Math.ceil(nextTotal / USERS_PAGE_SIZE)));
       setFeedbackToast(`Deleted ${target.email} from the user list.`);
       setTimeout(() => setFeedbackToast(null), 4000);
+      if (remaining.length === 0 && page > 1) {
+        void fetchUsersPage(page - 1, statusFilter, roleFilter, searchTerm, true);
+      } else {
+        void fetchUsersPage(page, statusFilter, roleFilter, searchTerm, true);
+      }
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Failed to delete user");
     } finally {
@@ -372,6 +530,7 @@ export function UserManager({
       }
 
       // Update local state
+      pageCacheRef.current.clear();
       setUsers((prev) =>
         prev.map((u) => {
           if (u.id === editingUser.id) {
@@ -439,7 +598,7 @@ export function UserManager({
             <Filter className="w-3.5 h-3.5 text-muted-foreground" />
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => handleStatusFilterChange(e.target.value)}
               className="bg-transparent border-none text-xs text-foreground focus:outline-none cursor-pointer"
             >
               <option value="all">All Statuses</option>
@@ -454,7 +613,7 @@ export function UserManager({
             <Shield className="w-3.5 h-3.5 text-muted-foreground" />
             <select
               value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
+              onChange={(e) => handleRoleFilterChange(e.target.value)}
               className="bg-transparent border-none text-xs text-foreground focus:outline-none cursor-pointer"
             >
               <option value="all">All Roles</option>
@@ -464,6 +623,13 @@ export function UserManager({
           </div>
         </div>
       </div>
+
+      {fetchError && (
+        <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{fetchError}</span>
+        </div>
+      )}
 
       {/* Users Container: Responsive Cards on Mobile (< md), Full Table on Desktop (md+) */}
       <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-xs">
@@ -918,6 +1084,14 @@ export function UserManager({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          page={page}
+          totalPages={totalPages}
+          totalCount={totalCount}
+          itemLabel="users"
+          loading={loading}
+          onPageChange={handlePageChange}
+        />
       </div>
 
       {/* EDIT USER MODAL */}

@@ -103,7 +103,16 @@ export function StorageProvider({
       if (res.ok && isMountedRef.current) {
         const json = await res.json();
         if (json.success && json.data) {
-          const { dbStorageUsedBytes, dbFileCount } = json.data;
+          const {
+            dbStorageUsedBytes,
+            dbFileCount,
+            r2ObjectCount,
+            r2TotalBytes,
+            reconciledFilesCount,
+            purgedFilesCount,
+            prunedFoldersCount,
+            syncedAt,
+          } = json.data;
           setStorageUsedBytes(dbStorageUsedBytes);
           setActiveFilesCount(dbFileCount);
           setReservedBytes(0);
@@ -114,6 +123,16 @@ export function StorageProvider({
             storageUsedBytes: dbStorageUsedBytes,
             activeFilesCount: dbFileCount,
             source: "r2_sync",
+          });
+          storageEvents.emit("r2:reconciled", {
+            r2ObjectCount: r2ObjectCount ?? dbFileCount,
+            r2TotalBytes: r2TotalBytes ?? dbStorageUsedBytes,
+            dbStorageUsedBytes,
+            syncedAt: syncedAt ?? new Date().toISOString(),
+            changed:
+              (reconciledFilesCount ?? 0) > 0 ||
+              (purgedFilesCount ?? 0) > 0 ||
+              (prunedFoldersCount ?? 0) > 0,
           });
         }
       }

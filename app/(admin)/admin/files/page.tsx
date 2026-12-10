@@ -21,8 +21,10 @@ export default async function AdminFilesPage() {
   await requireAdminUser();
   const adminClient = createAdminClient();
 
-  // Fetch all files joined with profiles for owner email and share links count
-  const { data: files, error } = await adminClient
+  const PAGE_SIZE = 20;
+
+  // Fetch page 1 of non-purged files by default (matches live R2 storage); other tabs & pages load on demand
+  const { data: files, count, error } = await adminClient
     .from("files")
     .select(`
       id,
@@ -34,12 +36,17 @@ export default async function AdminFilesPage() {
       expires_at,
       profiles:user_id (email),
       share_links (id, is_active)
-    `)
-    .order("created_at", { ascending: false });
+    `, { count: "exact" })
+    .neq("status", "PURGED")
+    .order("created_at", { ascending: false })
+    .range(0, PAGE_SIZE - 1);
 
   if (error) {
     console.error("Failed to load admin files:", error);
   }
+
+  const totalCount = count || 0;
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
   const initialFiles: AdminFileItem[] = ((files as unknown as RawAdminFileJoin[]) || []).map(
     (f: RawAdminFileJoin) => {
@@ -73,7 +80,11 @@ export default async function AdminFilesPage() {
         </p>
       </div>
 
-      <AdminFileAudit initialFiles={initialFiles} />
+      <AdminFileAudit
+        initialFiles={initialFiles}
+        initialTotalCount={totalCount}
+        initialTotalPages={totalPages}
+      />
     </div>
   );
 }

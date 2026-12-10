@@ -5,6 +5,7 @@ import { adminOpRatelimit } from "@/lib/redis/ratelimit";
 import { getClientIp, hashClientIp } from "@/lib/security/ip";
 
 import { deleteR2Object } from "@/lib/storage/r2";
+import { redis } from "@/lib/redis/client";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +96,10 @@ export async function DELETE(
           updated_at: new Date().toISOString(),
         })
         .eq("id", fileId);
+
+      try {
+        await redis.del("admin:dashboard:stats");
+      } catch {}
 
       return NextResponse.json({
         success: true,

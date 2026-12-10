@@ -61,16 +61,46 @@ function formatDate(iso: string | null): string {
   }
 }
 
+interface R2MultipartUpload {
+  key: string;
+  uploadId: string;
+  initiated: string | null;
+  partsCount: number;
+  totalBytes: number;
+  partsTruncated?: boolean;
+}
+
 interface R2ExplorerViewProps {
   initialObjects: R2Item[];
   initialTotalBytes: number;
+  initialNextCursor?: string | null;
+  initialHasMore?: boolean;
+  initialMultipartUploads?: R2MultipartUpload[];
+  initialMultipartBytes?: number;
 }
 
-export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2ExplorerViewProps) {
+export function R2ExplorerView({
+  initialObjects,
+  initialNextCursor = null,
+  initialHasMore = false,
+  initialMultipartUploads = [],
+}: R2ExplorerViewProps) {
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [deletingBatch, setDeletingBatch] = useState(false);
+  const [abortingUploadId, setAbortingUploadId] = useState<string | null>(null);
   const [r2Objects, setR2Objects] = useState<R2Item[]>(initialObjects);
-  const [r2TotalBytes, setR2TotalBytes] = useState(initialTotalBytes);
+  const [nextCursor, setNextCursor] = useState<string | null>(initialNextCursor);
+  const [hasMore, setHasMore] = useState<boolean>(initialHasMore);
+  const [multipartUploads, setMultipartUploads] = useState<R2MultipartUpload[]>(initialMultipartUploads);
+  const r2TotalBytes = useMemo(
+    () => r2Objects.reduce((sum, obj) => sum + obj.size, 0),
+    [r2Objects]
+  );
+  const multipartTotalBytes = useMemo(
+    () => multipartUploads.reduce((sum, u) => sum + u.totalBytes, 0),
+    [multipartUploads]
+  );
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -91,7 +121,11 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
         throw new Error(data.message || data.error || "Failed to load R2 bucket");
       }
       setR2Objects(data.objects || []);
-      setR2TotalBytes(data.totalBytes || 0);
+      setNextCursor(data.nextCursor || null);
+      setHasMore(Boolean(data.hasMore));
+      if (Array.isArray(data.multipartUploads)) {
+        setMultipartUploads(data.multipartUploads);
+      }
       setSelectedKeys(new Set());
     } catch (err) {
       setStatusMessage({
@@ -102,6 +136,40 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
       setLoading(false);
     }
   }, []);
+
+  const loadMoreR2Objects = useCallback(async () => {
+    if (!nextCursor || loadingMore || loading) return;
+    setLoadingMore(true);
+    setStatusMessage(null);
+    try {
+      const params = new URLSearchParams({
+        cursor: nextCursor,
+        maxKeys: "100",
+      });
+      const res = await fetch(`/api/admin/maintenance/r2-explorer?${params.toString()}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || data.error || "Failed to load more R2 objects");
+      }
+      const nextBatch: R2Item[] = Array.isArray(data.objects) ? data.objects : [];
+      setR2Objects((prev) => {
+        const seen = new Set(prev.map((o) => o.key));
+        const deduped = nextBatch.filter((o) => !seen.has(o.key));
+        return [...prev, ...deduped];
+      });
+      setNextCursor(data.nextCursor || null);
+      setHasMore(Boolean(data.hasMore));
+    } catch (err) {
+      setStatusMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to load more R2 objects",
+      });
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [nextCursor, loadingMore, loading]);
 
   const filteredObjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -173,10 +241,11 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
 
     setDeletingBatch(true);
     try {
+      const keySizes = Object.fromEntries(selectedItems.map((obj) => [obj.key, obj.size]));
       const res = await fetch("/api/admin/maintenance/r2-explorer", {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keys: keysToDelete }),
+        body: JSON.stringify({ keys: keysToDelete, keySizes }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -187,7 +256,13 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
         type: "success",
         text: `Deleted ${data.deletedCount} R2 ${data.deletedCount === 1 ? "object" : "objects"} (${formatBytes(data.freedBytes)} freed).`,
       });
-      await loadR2Bucket();
+      if (Array.isArray(data.errors) && data.errors.length === 0 && Array.isArray(data.deletedKeys)) {
+        const deletedSet = new Set<string>(data.deletedKeys);
+        setR2Objects((prev) => prev.filter((o) => !deletedSet.has(o.key)));
+        setSelectedKeys(new Set());
+      } else {
+        await loadR2Bucket();
+      }
     } catch (err) {
       setStatusMessage({
         type: "error",
@@ -195,6 +270,43 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
       });
     } finally {
       setDeletingBatch(false);
+    }
+  };
+
+  const handleAbortMultipart = async (uploads: R2MultipartUpload[]) => {
+    if (uploads.length === 0) return;
+    const marker = uploads.length === 1 ? uploads[0].uploadId : "__all__";
+    setAbortingUploadId(marker);
+    setStatusMessage(null);
+    try {
+      const res = await fetch("/api/admin/maintenance/r2-explorer", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          multipartUploads: uploads.map((u) => ({ key: u.key, uploadId: u.uploadId })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || data.error || "Failed to abort multipart upload");
+      }
+      setStatusMessage({
+        type: "success",
+        text: `Aborted ${data.abortedCount} incomplete multipart ${data.abortedCount === 1 ? "upload" : "uploads"}.`,
+      });
+      if (Array.isArray(data.errors) && data.errors.length === 0) {
+        const abortedIds = new Set(uploads.map((u) => `${u.key}::${u.uploadId}`));
+        setMultipartUploads((prev) => prev.filter((u) => !abortedIds.has(`${u.key}::${u.uploadId}`)));
+      } else {
+        await loadR2Bucket();
+      }
+    } catch (err) {
+      setStatusMessage({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to abort multipart upload",
+      });
+    } finally {
+      setAbortingUploadId(null);
     }
   };
 
@@ -222,9 +334,16 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
                 Cloudflare R2 Bucket Explorer
               </h1>
               {!loading && (
-                <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-mono text-[11px] shrink-0">
-                  {r2Objects.length} objects • {formatBytes(r2TotalBytes)}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <span className="px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-mono text-[11px]">
+                    {r2Objects.length} objects • {formatBytes(r2TotalBytes)}
+                  </span>
+                  {multipartUploads.length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 font-mono text-[11px]">
+                      {multipartUploads.length} incomplete multipart • {formatBytes(multipartTotalBytes)}
+                    </span>
+                  )}
+                </div>
               )}
             </div>
             <p className="text-xs text-muted-foreground truncate">
@@ -263,6 +382,85 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
           </button>
         </div>
       )}
+
+      {/* Incomplete Multipart Uploads Panel */}
+      <div className="rounded-2xl border border-border/70 bg-card/80 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <AlertTriangle
+              className={`w-4 h-4 shrink-0 ${
+                multipartUploads.length > 0 ? "text-amber-500" : "text-muted-foreground"
+              }`}
+            />
+            <span className="font-semibold text-foreground">
+              Incomplete Multipart Uploads ({multipartUploads.length})
+            </span>
+            <span className="text-muted-foreground font-mono text-[11px]">
+              • {formatBytes(multipartTotalBytes)} unreferenced parts
+            </span>
+          </div>
+          {multipartUploads.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleAbortMultipart(multipartUploads)}
+              disabled={abortingUploadId !== null}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              {abortingUploadId === "__all__" ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Trash2 className="w-3 h-3" />
+              )}
+              Abort All Incomplete ({multipartUploads.length})
+            </button>
+          )}
+        </div>
+
+        {multipartUploads.length === 0 ? (
+          <p className="text-[11px] text-muted-foreground">
+            No incomplete multipart uploads found in bucket <code className="font-mono">gphosting-files</code>.
+          </p>
+        ) : (
+          <div className="divide-y divide-border/50 border border-border/60 rounded-xl overflow-hidden bg-background/60">
+            {multipartUploads.map((u) => (
+              <div
+                key={`${u.key}::${u.uploadId}`}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="font-mono text-[11px] text-foreground truncate" title={u.key}>
+                    {u.key}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground flex flex-wrap items-center gap-2 mt-0.5">
+                    <span className="font-mono">UploadId: {u.uploadId.slice(0, 14)}…</span>
+                    <span>
+                      •{" "}
+                      {u.partsTruncated
+                        ? "parts capped (inspect on abort)"
+                        : `${u.partsCount} ${u.partsCount === 1 ? "part" : "parts"}`}
+                    </span>
+                    {!u.partsTruncated && <span>• {formatBytes(u.totalBytes)}</span>}
+                    {u.initiated && <span>• Initiated {formatDate(u.initiated)}</span>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAbortMultipart([u])}
+                  disabled={abortingUploadId !== null}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-60 cursor-pointer shrink-0"
+                >
+                  {abortingUploadId === u.uploadId ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3 h-3" />
+                  )}
+                  Abort
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       {/* Windows-style Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 p-3 rounded-2xl bg-card border border-border/70">
@@ -524,6 +722,23 @@ export function R2ExplorerView({ initialObjects, initialTotalBytes }: R2Explorer
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {hasMore && nextCursor && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 rounded-2xl border border-border bg-card">
+          <p className="text-xs text-muted-foreground">
+            Showing <span className="font-semibold text-foreground">{r2Objects.length}</span> loaded objects. More objects exist in the R2 bucket.
+          </p>
+          <button
+            type="button"
+            onClick={loadMoreR2Objects}
+            disabled={loadingMore || loading}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors disabled:opacity-60 cursor-pointer"
+          >
+            {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{loadingMore ? "Loading next 100..." : "Load Next 100 Objects"}</span>
+          </button>
         </div>
       )}
 
