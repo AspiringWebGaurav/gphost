@@ -116,11 +116,14 @@ export async function POST(req: NextRequest) {
     const adminClient = createAdminClient();
     const { data: file, error: fileError } = await adminClient
       .from("files")
-      .select("id, user_id, status, expires_at, sanitized_name, filename, r2_key, folder")
+      .select("id, user_id, status, expires_at, sanitized_name, filename, r2_key")
       .eq("id", fileId)
       .single();
 
     if (fileError || !file) {
+      if (fileError) {
+        console.error("[share/create] File lookup error:", fileError);
+      }
       return NextResponse.json({ error: "File not found" }, { status: 404 });
     }
 
@@ -130,12 +133,9 @@ export async function POST(req: NextRequest) {
 
     // Global In-Process OTA Binary Container Guard
     const fn = (file.sanitized_name || file.filename || "").toLowerCase();
-    const fold = (file.folder || "").toLowerCase();
     const rk = (file.r2_key || "").toLowerCase();
     if (
       fn.endsWith(".bin") ||
-      fold.includes(".dynamic.ota/new") ||
-      fold.includes(".dynamic.ota/old") ||
       rk.includes(".dynamic.ota/new") ||
       rk.includes(".dynamic.ota/old")
     ) {

@@ -201,6 +201,8 @@ export function HtmlHostModal({
       setDeployError(null);
 
       let targetFileId = activeFileId;
+      let finalSlug: string | null = null;
+      let sharePayload: Record<string, unknown> | null = null;
 
       // If file was not already uploaded in normal upload, perform upload sequence
       if (!targetFileId && file) {
@@ -239,13 +241,17 @@ export function HtmlHostModal({
         }
 
         setDeployProgress(75);
-        setDeployPhase("Verifying storage checksum and binding domain route...");
+        setDeployPhase(`Verifying storage and binding ${origin}/site/${sanitizedSlug}...`);
 
-        // 3. Complete Upload
+        // 3. Complete Upload + bind custom slug atomically
         const compRes = await authFetch("/api/files/complete-upload", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fileId: initData.fileId }),
+          body: JSON.stringify({
+            fileId: initData.fileId,
+            slug: sanitizedSlug,
+            expiryPreset,
+          }),
         });
 
         const compData = await compRes.json();
@@ -254,6 +260,7 @@ export function HtmlHostModal({
         }
 
         targetFileId = initData.fileId;
+        finalSlug = compData.slug || null;
         if (typeof compData.storageUsedBytes === "number") {
           storageEvents.emit("storage:updated", {
             storageUsedBytes: compData.storageUsedBytes,
@@ -266,35 +273,40 @@ export function HtmlHostModal({
         setDeployPhase("Registering custom web slug on edge router...");
       }
 
-      setDeployProgress(85);
-      setDeployPhase(`Registering live site under ${origin}/site/${sanitizedSlug}...`);
+      if (!finalSlug) {
+        setDeployProgress(85);
+        setDeployPhase(`Registering live site under ${origin}/site/${sanitizedSlug}...`);
 
-      // 4. Create Share Link with Custom Slug
-      const shareRes = await authFetch("/api/share/create", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileId: targetFileId,
-          customSlug: sanitizedSlug,
-          expiresInPreset: expiryPreset,
-        }),
-      });
+        // 4. Create Share Link with Custom Slug (for existing uploaded files)
+        const shareRes = await authFetch("/api/share/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fileId: targetFileId,
+            customSlug: sanitizedSlug,
+            expiresInPreset: expiryPreset,
+          }),
+        });
 
-      const shareData = await shareRes.json();
-      if (!shareRes.ok || !shareData.success) {
-        throw new Error(shareData.error || shareData.message || "Failed to attach custom domain slug.");
+        const shareData = await shareRes.json();
+        if (!shareRes.ok || !shareData.success) {
+          throw new Error(shareData.error || shareData.message || "Failed to attach custom domain slug.");
+        }
+
+        finalSlug = shareData.share?.slug || shareData.slug || sanitizedSlug;
+        sharePayload = shareData.share || shareData;
       }
 
-      const finalSlug = shareData.share?.slug || shareData.slug || sanitizedSlug;
-      const liveSiteUrl = `${origin}/site/${finalSlug}`;
-      const directRawUrl = `${origin}/raw/${finalSlug}`;
+      const resolvedSlug = finalSlug || sanitizedSlug;
+      const liveSiteUrl = `${origin}/site/${resolvedSlug}`;
+      const directRawUrl = `${origin}/raw/${resolvedSlug}`;
 
       setDeployProgress(100);
       setDeployPhase("Webpage deployed and live!");
 
       storageEvents.emit("share:lifecycle", {
         action: "created",
-        shareLink: shareData.share || shareData,
+        shareLink: sharePayload || { slug: resolvedSlug, file_id: targetFileId },
       });
 
       const deployedFileName = file?.name || "index.html";
@@ -314,19 +326,19 @@ export function HtmlHostModal({
             status: "ACTIVE",
             expires_at: null,
             created_at: new Date().toISOString(),
-            share_slug: finalSlug,
+            share_slug: resolvedSlug,
             is_site: true,
           },
         });
       }
 
       setDeployedResult({
-        slug: finalSlug,
+        slug: resolvedSlug,
         siteUrl: liveSiteUrl,
         rawUrl: directRawUrl,
         filename: activeFileName || "index.html",
         byteSize: activeFileSize,
-        expiresAt: shareData.share?.expires_at || null,
+        expiresAt: (sharePayload as { expires_at?: string | null } | null)?.expires_at || null,
       });
 
       if (onSuccess) onSuccess();
