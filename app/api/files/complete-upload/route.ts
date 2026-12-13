@@ -137,6 +137,9 @@ export async function POST(req: NextRequest) {
       expires_at: expiresAt ? expiresAt.toISOString() : null,
       updated_at: new Date().toISOString(),
     };
+    if (parseResult.data.expiryPreset) {
+      updatePayload.expiry_preset = parseResult.data.expiryPreset;
+    }
 
     if (clientSha256) {
       updatePayload.sha256 = clientSha256.toLowerCase().trim();

@@ -202,6 +202,7 @@ export function HtmlHostModal({
 
       let targetFileId = activeFileId;
       let finalSlug: string | null = null;
+      let resolvedExpiresAt: string | null = null;
       let sharePayload: Record<string, unknown> | null = null;
 
       // If file was not already uploaded in normal upload, perform upload sequence
@@ -261,6 +262,7 @@ export function HtmlHostModal({
 
         targetFileId = initData.fileId;
         finalSlug = compData.slug || null;
+        resolvedExpiresAt = compData.file?.expires_at ?? null;
         if (typeof compData.storageUsedBytes === "number") {
           storageEvents.emit("storage:updated", {
             storageUsedBytes: compData.storageUsedBytes,
@@ -295,6 +297,7 @@ export function HtmlHostModal({
 
         finalSlug = shareData.share?.slug || shareData.slug || sanitizedSlug;
         sharePayload = shareData.share || shareData;
+        resolvedExpiresAt = (sharePayload as { expires_at?: string | null } | null)?.expires_at ?? resolvedExpiresAt;
       }
 
       const resolvedSlug = finalSlug || sanitizedSlug;
@@ -324,7 +327,8 @@ export function HtmlHostModal({
             byte_size: deployedFileSize,
             mime_type: "text/html",
             status: "ACTIVE",
-            expires_at: null,
+            expiry_preset: expiryPreset,
+            expires_at: resolvedExpiresAt,
             created_at: new Date().toISOString(),
             share_slug: resolvedSlug,
             is_site: true,
@@ -338,7 +342,7 @@ export function HtmlHostModal({
         rawUrl: directRawUrl,
         filename: activeFileName || "index.html",
         byteSize: activeFileSize,
-        expiresAt: (sharePayload as { expires_at?: string | null } | null)?.expires_at || null,
+        expiresAt: resolvedExpiresAt,
       });
 
       if (onSuccess) onSuccess();
