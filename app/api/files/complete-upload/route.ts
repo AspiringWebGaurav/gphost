@@ -10,6 +10,7 @@ import { purgeShareLinkRedisData } from "@/lib/storage/lifecycle";
 import {
   EXPIRY_PRESET_VALUES,
   calculateExpiryDate,
+  getLegacyEnumFallback,
 } from "@/lib/storage/expiry";
 
 export const dynamic = "force-dynamic";
@@ -129,7 +130,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 6. Transition File State to ACTIVE with schema fallback for sha256
+    // 6. Transition File State to ACTIVE with schema fallback for sha256 & legacy expiry_preset enum
     const updatePayload: Record<string, unknown> = {
       status: "ACTIVE",
       byte_size: verifiedSize,
@@ -145,14 +146,8 @@ export async function POST(req: NextRequest) {
       updatePayload.sha256 = clientSha256.toLowerCase().trim();
     }
 
-    const primaryRes = await adminClient
-      .from("files")
-      .update(updatePayload)
-      .eq("id", fileId)
-      .select("id, sanitized_name, byte_size, mime_type, status, expires_at, created_at, sha256")
-      .single();
-
-    let updateResData = primaryRes.data as {
+    let includeSha256 = true;
+    let updateResData: {
       id: string;
       sanitized_name: string;
       byte_size: number;
@@ -161,19 +156,39 @@ export async function POST(req: NextRequest) {
       expires_at: string | null;
       created_at: string;
       sha256?: string | null;
-    } | null;
-    let updateResError = primaryRes.error;
+    } | null = null;
+    let updateResError: { code?: string; message?: string } | null = null;
 
-    if (updateResError && (updateResError.code === "42703" || updateResError.message?.includes("sha256"))) {
-      delete updatePayload.sha256;
-      const fallbackRes = await adminClient
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await adminClient
         .from("files")
         .update(updatePayload)
         .eq("id", fileId)
-        .select("id, sanitized_name, byte_size, mime_type, status, expires_at, created_at")
+        .select(
+          includeSha256
+            ? "id, sanitized_name, byte_size, mime_type, status, expires_at, created_at, sha256"
+            : "id, sanitized_name, byte_size, mime_type, status, expires_at, created_at"
+        )
         .single();
-      updateResData = fallbackRes.data;
-      updateResError = fallbackRes.error;
+
+      updateResData = res.data as typeof updateResData;
+      updateResError = res.error;
+      if (!updateResError) break;
+
+      let retried = false;
+      if (includeSha256 && (updateResError.code === "42703" || updateResError.message?.includes("sha256"))) {
+        delete updatePayload.sha256;
+        includeSha256 = false;
+        retried = true;
+      }
+      if (
+        updatePayload.expiry_preset &&
+        (updateResError.code === "22P02" || updateResError.message?.includes("enum"))
+      ) {
+        updatePayload.expiry_preset = getLegacyEnumFallback(String(updatePayload.expiry_preset));
+        retried = true;
+      }
+      if (!retried) break;
     }
 
     const updatedFile = updateResData;
