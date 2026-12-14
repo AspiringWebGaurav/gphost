@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import Link from "next/link";
 import {
   X,
   Globe,
@@ -771,6 +772,22 @@ export function HtmlHostModal({
           /* VIEW 2: UPLOAD & CONFIGURE HOSTING FORM                      */
           /* ============================================================ */
           <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/20 bg-cyan-500/5 px-3.5 py-2.5 text-xs text-muted-foreground">
+              <span>
+                Supports <strong className="text-foreground">HTML</strong>,{" "}
+                <strong className="text-foreground">React single-file</strong> (<code className="font-mono text-[11px]">vite-plugin-singlefile</code>), &amp; anchor/query links (<code className="font-mono text-[11px]">#sec</code>, <code className="font-mono text-[11px]">?view=</code>).
+              </span>
+              <Link
+                href="/docs#static-web-hosting"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-cyan-600 dark:text-cyan-400 hover:underline shrink-0"
+              >
+                <span>React / Next.js Docs</span>
+                <ExternalLink className="w-3 h-3" />
+              </Link>
+            </div>
+
             {/* HTML File Selection Dropzone */}
             <input
               ref={fileInputRef}

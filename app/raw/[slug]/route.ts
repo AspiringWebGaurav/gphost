@@ -33,6 +33,29 @@ interface RawCachedMeta {
   is_expired?: boolean;
 }
 
+/**
+ * Keeps root-relative anchor/query links (href="/#sec", href="/?view=...", href="/")
+ * and <base href="/"> inside the hosted /site/[slug] page instead of escaping to
+ * the GPHost app homepage.
+ */
+function normalizeHostedHtmlAnchors(html: string): string {
+  let out = html
+    .replace(/<base\s+[^>]*href\s*=\s*["']\/["'][^>]*>/gi, "")
+    .replace(/\bhref\s*=\s*(["'])\/#([^"']*)\1/gi, 'href=$1#$2$1')
+    .replace(/\bhref\s*=\s*(["'])\/\?([^"']*)\1/gi, 'href=$1?$2$1');
+
+  const guardScript = `<script>(function(){document.addEventListener("click",function(e){var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a)return;var h=a.getAttribute("href");if(!h)return;if(h==="/"){e.preventDefault();window.location.assign(window.location.pathname);return;}if(h.indexOf("/#")===0){e.preventDefault();var id=h.slice(2);window.location.hash=id;var el=id?document.getElementById(id):null;if(el)el.scrollIntoView({behavior:"smooth",block:"start"});return;}if(h.indexOf("/?")===0){e.preventDefault();window.location.assign(window.location.pathname+h.slice(1));}},true);})();</script>`;
+
+  if (/<\/body>/i.test(out)) {
+    out = out.replace(/<\/body>/i, `${guardScript}</body>`);
+  } else if (/<\/html>/i.test(out)) {
+    out = out.replace(/<\/html>/i, `${guardScript}</html>`);
+  } else {
+    out += guardScript;
+  }
+  return out;
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -475,7 +498,12 @@ export async function GET(
       (isHtml || (s3Res.ContentLength !== undefined && s3Res.ContentLength <= 512 * 1024)) &&
       typeof bodyObj.transformToByteArray === "function"
     ) {
-      const bytes = await bodyObj.transformToByteArray();
+      let bytes = await bodyObj.transformToByteArray();
+      if (isHtml && !forceDownload) {
+        const rawHtml = new TextDecoder("utf-8").decode(bytes);
+        const normalizedHtml = normalizeHostedHtmlAnchors(rawHtml);
+        bytes = new TextEncoder().encode(normalizedHtml);
+      }
       responseBody = bytes as unknown as BodyInit;
       headers.set("Content-Length", String(bytes.byteLength));
     } else {

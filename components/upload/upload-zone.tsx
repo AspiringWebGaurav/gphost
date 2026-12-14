@@ -634,15 +634,25 @@ export function UploadZone({ canCreatePermanent, isAdmin, onUploadSuccess, compa
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowTerminalModal(true)}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border/70 hover:border-border bg-background hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground transition cursor-pointer shadow-2xs"
-            title="Open CLI & cURL Upload Commands"
-          >
-            <Terminal className="w-3.5 h-3.5 text-purple-500" />
-            <span>Terminal Upload</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <Link
+              href="/docs#static-web-hosting"
+              className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-border/70 hover:border-cyan-500/40 bg-background hover:bg-cyan-500/5 text-xs font-medium text-muted-foreground hover:text-cyan-600 dark:hover:text-cyan-400 transition"
+              title="HTML, React & Next.js Hosting Docs"
+            >
+              <Globe className="w-3.5 h-3.5 text-cyan-500" />
+              <span>Site Docs</span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => setShowTerminalModal(true)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-border/70 hover:border-border bg-background hover:bg-muted text-xs font-semibold text-muted-foreground hover:text-foreground transition cursor-pointer shadow-2xs"
+              title="Open CLI & cURL Upload Commands"
+            >
+              <Terminal className="w-3.5 h-3.5 text-purple-500" />
+              <span>Terminal Upload</span>
+            </button>
+          </div>
         </div>
       )}
 

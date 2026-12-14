@@ -29,6 +29,7 @@ import {
   Layers,
   RefreshCw,
   FolderTree,
+  Globe,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { BrandLogo } from "@/components/ui/brand-logo";
@@ -77,6 +78,7 @@ const DOC_GROUPS: DocGroup[] = [
       { id: "terminal-curl", title: "1-Line Terminal Upload", badge: "cURL", icon: Terminal },
       { id: "folder-management-api", title: "Custom Nested Folders API", badge: "REST", icon: FolderTree },
       { id: "binary-releases", title: "Automated Software Releases", badge: "CI/CD", icon: RefreshCw },
+      { id: "static-web-hosting", title: "Hosting HTML, React & Next.js", badge: "GP-Sites", icon: Globe },
       { id: "windows-guide", title: "Windows (CMD & PowerShell)", icon: Laptop },
       { id: "python-upload", title: "Python in 5 Lines", badge: "Code", icon: Code2 },
       { id: "key-safety", title: "Revoking & Key Safety", icon: ShieldCheck },
@@ -283,6 +285,43 @@ curl -X PATCH https://gphost.eu.cc/api/v1/folders \\
 # 8. Delete a folder hierarchy (pass ?force=true to override locks and purge R2 assets):
 curl -X DELETE "https://gphost.eu.cc/api/v1/folders?path=archive/2026&recursive=true&force=true" \\
   -H "Authorization: Bearer gp_live_YOUR_KEY"`;
+
+  const reactSingleFileCode = `# 1. Install single-file bundler in react-app/:
+npm i -D vite-plugin-singlefile
+
+# 2. Update vite.config.ts:
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { viteSingleFile } from "vite-plugin-singlefile";
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), viteSingleFile()],
+});
+
+# 3. Build self-contained dist/index.html (JS + CSS inlined):
+npm run build
+
+# 4. Upload dist/index.html to GPHost /site/<slug> via UI or API:
+#    https://gphost.eu.cc/site/<slug>  (zero Vercel Hobby burn)
+#    Anchor (#section) & query (?view=steps) links stay scoped to /site/<slug>.`;
+
+  const nextjsStaticExportCode = `# 1. Enable static export in nextjs-app/next.config.ts:
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  output: "export",
+  images: { unoptimized: true },
+  devIndicators: false,
+};
+export default nextConfig;
+
+# 2. Build pure static bundle to out/ (zero Node server / zero Vercel burn):
+npm run build
+
+# 3. Host multi-file out/ (/_next/static/...) on Cloudflare Pages (free unlimited bandwidth),
+#    and ship OTA updates via GPHost + Cloudflare R2 (HTTP 307):
+node core/engine.mjs ship --app nextjs-app`;
 
   const releaseApiCode = `# 1. Publish a new release with Minisign Ed25519 cryptographic signature:
 curl -X POST "https://gphost.eu.cc/api/v1/releases/my-desktop-app/publish" \\
@@ -1103,6 +1142,63 @@ print("Link to share:", data["file"]["url"])`;
               </div>
               <pre className="p-4 bg-background font-mono text-xs text-foreground overflow-x-auto leading-relaxed select-all">
                 {replaceCode}
+              </pre>
+            </div>
+          </section>
+
+          {/* ======================================================================= */}
+          {/* SECTION 12: Hosting HTML, React & Next.js (Zero Vercel Burn) */}
+          {/* ======================================================================= */}
+          <section id="static-web-hosting" className="space-y-4 pt-4 border-t border-border">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 flex items-center justify-center font-bold text-sm">
+                12
+              </div>
+              <h2 className="text-xl sm:text-2xl font-bold text-foreground">
+                Hosting HTML, React &amp; Next.js (Zero Vercel Burn)
+              </h2>
+            </div>
+
+            <p className="text-sm text-muted-foreground leading-relaxed">
+              GPHost <code className="font-mono text-cyan-600 dark:text-cyan-400">/site/[slug]</code> serves a single self-contained HTML document per slug with built-in anchor (<code className="font-mono">#section</code>, <code className="font-mono">/#section</code>) and query (<code className="font-mono">?view=...</code>, <code className="font-mono">/?view=...</code>) link isolation—links always stay inside your hosted site instead of jumping to the GPHost homepage.
+            </p>
+
+            <div className="p-4 rounded-xl bg-cyan-500/5 border border-cyan-500/20 text-xs text-muted-foreground space-y-1.5">
+              <strong className="text-foreground font-semibold">AI Agent Hosting Contract:</strong>
+              <p>
+                For <strong>Static HTML</strong> or <strong>React (Vite)</strong> single-file builds, upload <code className="font-mono">index.html</code> directly to GPHost <code className="font-mono">/site/&lt;slug&gt;</code>. For multi-chunk <strong>Next.js</strong> apps (<code className="font-mono">/_next/static/...</code>), export with <code className="font-mono">output: &quot;export&quot;</code> and host <code className="font-mono">out/</code> on Cloudflare Pages while GPHost + R2 (<code className="font-mono">HTTP 307</code>) handles OTA <code className="font-mono">.bin</code> releases—zero Vercel Hobby quota burn.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+              <div className="px-4 py-2 bg-muted/40 border-b border-border flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground">React + Vite Single-File Build (react-app → /site/&lt;slug&gt;)</span>
+                <button
+                  onClick={() => copyCode(reactSingleFileCode, "reactSingleFile")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-muted-foreground hover:text-foreground bg-background border border-border transition cursor-pointer"
+                >
+                  {copiedSnippet === "reactSingleFile" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSnippet === "reactSingleFile" ? "Copied!" : "Copy Commands"}</span>
+                </button>
+              </div>
+              <pre className="p-4 bg-background font-mono text-xs text-foreground overflow-x-auto leading-relaxed select-all">
+                {reactSingleFileCode}
+              </pre>
+            </div>
+
+            <div className="rounded-xl border border-border bg-card overflow-hidden shadow-xs">
+              <div className="px-4 py-2 bg-muted/40 border-b border-border flex items-center justify-between">
+                <span className="text-xs font-bold text-foreground">Next.js Static Export + Zero-Burn OTA (nextjs-app → out/)</span>
+                <button
+                  onClick={() => copyCode(nextjsStaticExportCode, "nextjsStaticExport")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-muted-foreground hover:text-foreground bg-background border border-border transition cursor-pointer"
+                >
+                  {copiedSnippet === "nextjsStaticExport" ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSnippet === "nextjsStaticExport" ? "Copied!" : "Copy Commands"}</span>
+                </button>
+              </div>
+              <pre className="p-4 bg-background font-mono text-xs text-foreground overflow-x-auto leading-relaxed select-all">
+                {nextjsStaticExportCode}
               </pre>
             </div>
           </section>
